@@ -53,11 +53,14 @@ var (
 	InvalidCursor          = newErr(http.StatusBadRequest, "INVALID_CURSOR", "Không tải được trang tiếp theo. Vui lòng tải lại danh sách.")
 	IdempotencyKeyRequired = newErr(http.StatusBadRequest, "IDEMPOTENCY_KEY_REQUIRED", "Thiếu mã chống gửi trùng. Vui lòng cập nhật ứng dụng.")
 	Unauthorized           = newErr(http.StatusUnauthorized, "UNAUTHORIZED", "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.")
+	SessionExpired         = newErr(http.StatusUnauthorized, "SESSION_EXPIRED", "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.")
 	InvalidCredentials     = newErr(http.StatusUnauthorized, "AUTH_INVALID_CREDENTIALS", "Số điện thoại hoặc mật khẩu không đúng")
 	Forbidden              = newErr(http.StatusForbidden, "FORBIDDEN", "Bạn không có quyền thực hiện thao tác này.")
 	NotFound               = newErr(http.StatusNotFound, "NOT_FOUND", "Không tìm thấy dữ liệu.")
+	TopicNotFound          = newErr(http.StatusNotFound, "TOPIC_NOT_FOUND", "Chủ đề không còn tồn tại. Vui lòng chọn chủ đề khác.")
 	RouteNotFound          = newErr(http.StatusNotFound, "ROUTE_NOT_FOUND", "Không tìm thấy chức năng này.")
 	IDConflict             = newErr(http.StatusConflict, "ID_CONFLICT", "Dữ liệu với mã này đã tồn tại.")
+	TopicNameTaken         = newErr(http.StatusConflict, "TOPIC_NAME_TAKEN", "Bạn đã có chủ đề với tên này.")
 	VersionConflict        = newErr(http.StatusConflict, "VERSION_CONFLICT", "Nội dung đã được sửa trên thiết bị khác. Vui lòng xem bản mới nhất.")
 	IdempotencyInProgress  = &Error{Status: http.StatusConflict, Code: "IDEMPOTENCY_IN_PROGRESS", Message: "Yêu cầu trước đó đang được xử lý. Vui lòng thử lại sau giây lát.", RetryAfterSeconds: 1}
 	PayloadTooLarge        = newErr(http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "Nội dung quá lớn. Vui lòng chia nhỏ rồi thử lại.")
@@ -68,6 +71,14 @@ var (
 	NotImplemented         = newErr(http.StatusNotImplemented, "NOT_IMPLEMENTED", "Tính năng này đang được phát triển.")
 	ServiceUnavailable     = &Error{Status: http.StatusServiceUnavailable, Code: "SERVICE_UNAVAILABLE", Message: "Hệ thống đang bận. Vui lòng thử lại sau giây lát.", RetryAfterSeconds: 2}
 )
+
+// Catalog lists every error, so tests can compare it with api/openapi.yaml.
+var Catalog = []*Error{
+	ValidationFailed, InvalidCursor, IdempotencyKeyRequired, Unauthorized, SessionExpired,
+	InvalidCredentials, Forbidden, NotFound, TopicNotFound, RouteNotFound, IDConflict,
+	TopicNameTaken, VersionConflict, IdempotencyInProgress, PayloadTooLarge, IdempotencyKeyReused,
+	AuthLocked, TooManyRequests, Internal, NotImplemented, ServiceUnavailable,
+}
 
 // Validation returns VALIDATION_FAILED with a specific Vietnamese message.
 func Validation(message string) *Error {

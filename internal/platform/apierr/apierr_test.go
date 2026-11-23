@@ -8,16 +8,9 @@ import (
 	"unicode"
 )
 
-var catalog = []*Error{
-	ValidationFailed, InvalidCursor, IdempotencyKeyRequired, Unauthorized, InvalidCredentials,
-	Forbidden, NotFound, RouteNotFound, IDConflict, VersionConflict, IdempotencyInProgress,
-	PayloadTooLarge, IdempotencyKeyReused, AuthLocked, TooManyRequests, Internal,
-	NotImplemented, ServiceUnavailable,
-}
-
 func TestCatalogIsCompleteAndVietnamese(t *testing.T) {
 	seen := map[string]bool{}
-	for _, e := range catalog {
+	for _, e := range Catalog {
 		if e.Code == "" || e.Message == "" || e.Status < 400 {
 			t.Fatalf("incomplete error %+v", e)
 		}

@@ -1,0 +1,927 @@
+openapi: 3.0.3
+info:
+  title: Family Hub API
+  version: 0.1.0
+  description: |
+    Hợp đồng API Sprint 1 và 2 (BE-01). Frontend làm với dữ liệu mẫu trong file này
+    (ví dụ: `npx @stoplight/prism-cli mock api/openapi.yaml`).
+
+    ## Quy ước chung
+    - Tiền tố `/v1`. JSON UTF-8. Tên trường camelCase.
+    - **Ngày** (`date`) dạng `YYYY-MM-DD` theo giờ Việt Nam (Asia/Ho_Chi_Minh).
+      **Thời điểm** (`...At`) dạng RFC 3339 kèm múi giờ `+07:00`.
+    - **ID do client sinh** (UUID v4) khi tạo mới, để tạo được lúc offline. Server kiểm tra trùng:
+      ID đã tồn tại thì trả `409 ID_CONFLICT` (trừ khi là gửi lại cùng `Idempotency-Key`).
+    - **Idempotency**: mọi `POST`/`PUT` (trừ `/auth/*`) bắt buộc header `Idempotency-Key`
+      (UUID v4, 8–128 ký tự `[A-Za-z0-9_-]`); `DELETE` nên gửi. Server giữ khoá 7 ngày
+      (cấu hình `idempotency.ttlHours`). Gửi lại cùng khoá + cùng request: trả lại đúng phản hồi lần đầu,
+      kèm header `Idempotent-Replayed: true`. Cùng khoá + request khác: `422 IDEMPOTENCY_KEY_REUSED`.
+      Lần đầu còn đang chạy: `409 IDEMPOTENCY_IN_PROGRESS` + `Retry-After`. Lỗi 5xx không giữ khoá
+      (gửi lại sẽ chạy lại).
+    - **Lỗi** luôn có dạng `{code, message}`; `message` là câu tiếng Việt hiển thị được cho người dùng,
+      `code` ổn định để app xử lý. Có thể kèm trường thêm (ví dụ `current` khi lệch phiên bản).
+    - **Xác thực**: header `Authorization: Bearer <accessToken>`. Lỗi xác thực do API Gateway trả
+      **không** theo dạng `{code, message}`:
+      thiếu header → `401 {"message":"Unauthorized"}`; token sai/hết hạn → `403 {"message":"Forbidden"}`.
+      App coi cả hai là "phiên hết hạn": gọi `/auth/refresh` một lần, thất bại thì về màn đăng nhập.
+    - **Thử lại**: `429`, `503` có header `Retry-After` (giây).
+    - **Phân trang**: `limit` + `cursor` (chuỗi mờ, chỉ dùng lại đúng danh sách đã trả nó). Hết trang khi
+      `nextCursor` là `null`.
+    - Trường đánh dấu `x-proposed: true` là đề xuất ngoài mục 4 của đặc tả, chờ PO duyệt.
+servers:
+  - url: https://{apiId}.execute-api.{region}.amazonaws.com/prod
+    variables:
+      apiId:
+        default: example
+        description: ID của family-hub-ingress-apigw, Di cung cấp sau khi deploy
+      region:
+        default: ap-southeast-1
+security:
+  - bearerAuth: []
+tags:
+  - name: auth
+    description: Đăng nhập (BE-03)
+  - name: config
+    description: Cấu hình không bí mật (đề xuất)
+  - name: topics
+    description: Chủ đề (BE-04)
+  - name: notes
+    description: Ghi chú (BE-05)
+  - name: cards
+    description: Flashcard (BE-06, BE-10)
+
+paths:
+  /v1/auth/login:
+    post:
+      tags: [auth]
+      operationId: login
+      summary: Đăng nhập bằng SĐT + mật khẩu
+      description: |
+        - SĐT chấp nhận `0912345678`, `912345678`, `+84912345678` (có thể có dấu cách); server chuẩn hoá
+          thành `+84912345678` (AUTH-1.1).
+        - Sai SĐT hay sai mật khẩu đều trả cùng một lỗi `AUTH_INVALID_CREDENTIALS` (AUTH-1.4).
+        - Sai 5 lần liên tiếp: khoá 15 phút, trả `429 AUTH_LOCKED` kể cả khi mật khẩu đúng (AUTH-1.5).
+        - Phiên tối đa 30 ngày kể từ lúc đăng nhập (`sessionExpiresAt`), không gia hạn (AUTH-1.3, AUTH-1.6).
+        - Không cần `Idempotency-Key`; không có API đăng ký (AUTH-1.7).
+      x-ticket: BE-03
+      x-uac: [AUTH-1.1, AUTH-1.3, AUTH-1.4, AUTH-1.5, AUTH-1.7]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+            example: { phone: "0912345678", password: "mat-khau-mau" }
+      responses:
+        '200':
+          description: Đăng nhập thành công
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Session' }
+              examples:
+                session: { $ref: '#/components/examples/session' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401':
+          description: Sai SĐT hoặc mật khẩu
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { code: AUTH_INVALID_CREDENTIALS, message: "Số điện thoại hoặc mật khẩu không đúng" }
+        '429':
+          description: Tài khoản đang bị khoá tạm thời
+          headers:
+            Retry-After: { $ref: '#/components/headers/RetryAfter' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { code: AUTH_LOCKED, message: "Thử lại sau 15 phút" }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /v1/auth/refresh:
+    post:
+      tags: [auth]
+      operationId: refreshSession
+      summary: Lấy access token mới
+      description: |
+        Gọi khi access token hết hạn (hoặc khi nhận 401/403 từ gateway). Refresh token được xoay vòng:
+        dùng token mới trả về, token cũ hết hiệu lực. `sessionExpiresAt` giữ nguyên; quá mốc này trả
+        `401 SESSION_EXPIRED` và app về màn đăng nhập (AUTH-1.6). Không cần `Idempotency-Key`.
+      x-ticket: BE-03
+      x-uac: [AUTH-1.3, AUTH-1.6]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RefreshRequest' }
+            example: { refreshToken: "rt_example_not_a_real_token" }
+      responses:
+        '200':
+          description: Phiên mới
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Session' }
+              examples:
+                session: { $ref: '#/components/examples/session' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401':
+          description: Refresh token sai, đã dùng, hoặc phiên quá 30 ngày
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { code: SESSION_EXPIRED, message: "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại." }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /v1/config:
+    get:
+      tags: [config]
+      operationId: getConfig
+      summary: Cấu hình không bí mật cho app
+      description: |
+        Trả các dòng `public` của bảng product_config (S2). Không bao giờ chứa secret.
+        `version` là phiên bản lớn nhất trong các dòng trả về; đổi thì app tải lại.
+      x-proposed: true
+      x-ticket: BE-02
+      responses:
+        '200':
+          description: Cấu hình
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PublicConfig' }
+              example: { values: { "app.minVersion": "1.0.0", "quotes.version": 1 }, version: 3 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /v1/topics:
+    get:
+      tags: [topics]
+      operationId: listTopics
+      summary: Danh sách chủ đề kèm số ghi chú và số thẻ
+      x-ticket: BE-04
+      x-uac: [KNOW-1.2, KNOW-1.3]
+      responses:
+        '200':
+          description: Tất cả chủ đề của người dùng, sắp theo tên
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TopicList' }
+              example:
+                items:
+                  - {"id": "3c9a7e52-6d1f-4b8a-9e2c-5f4d3b2a1c0e", "name": "Java", "noteCount": 1, "cardCount": 1, "createdAt": "2026-11-20T21:00:00+07:00", "updatedAt": "2026-11-21T07:45:00+07:00"}
+                  - id: 9b7f0f4e-2b8c-4f5e-9a51-2f3f6c7d8e90
+                    name: Tiếng Anh
+                    noteCount: 0
+                    cardCount: 0
+                    createdAt: "2026-11-20T21:05:00+07:00"
+                    updatedAt: "2026-11-20T21:05:00+07:00"
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      tags: [topics]
+      operationId: createTopic
+      summary: Tạo chủ đề
+      description: |
+        Tên được cắt khoảng trắng hai đầu; không trống, tối đa 40 ký tự, không trùng (không phân biệt
+        hoa thường) với chủ đề khác của cùng người dùng (KNOW-1.1).
+      x-ticket: BE-04
+      x-uac: [KNOW-1.1]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateTopicRequest' }
+            example: { id: 3c9a7e52-6d1f-4b8a-9e2c-5f4d3b2a1c0e, name: Java }
+      responses:
+        '201':
+          description: Đã tạo
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Topic' }
+              examples:
+                topic: { $ref: '#/components/examples/topic' }
+        '400':
+          description: Tên trống hoặc quá 40 ký tự, hoặc thiếu Idempotency-Key
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              examples:
+                empty: { value: { code: VALIDATION_FAILED, message: "Tên chủ đề không được để trống." } }
+                tooLong: { value: { code: VALIDATION_FAILED, message: "Tên chủ đề tối đa 40 ký tự." } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '409':
+          description: Tên trùng hoặc ID đã tồn tại
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              examples:
+                nameTaken: { value: { code: TOPIC_NAME_TAKEN, message: "Bạn đã có chủ đề với tên này." } }
+                idConflict: { value: { code: ID_CONFLICT, message: "Dữ liệu với mã này đã tồn tại." } }
+                inProgress: { value: { code: IDEMPOTENCY_IN_PROGRESS, message: "Yêu cầu trước đó đang được xử lý. Vui lòng thử lại sau giây lát." } }
+        '422': { $ref: '#/components/responses/IdempotencyKeyReused' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /v1/topics/{id}/notes:
+    parameters:
+      - $ref: '#/components/parameters/TopicId'
+    get:
+      tags: [notes]
+      operationId: listTopicNotes
+      summary: Danh sách ghi chú của chủ đề, mới nhất trước
+      description: Sắp theo `createdAt` giảm dần (KNOW-1.4). Mỗi dòng có tiêu đề, đoạn mô tả hai dòng, ngày, số thẻ.
+      x-ticket: BE-05
+      x-uac: [KNOW-1.4]
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Một trang ghi chú
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NoteSummaryPage' }
+              example:
+                items:
+                  - {"id": "7d2e4f60-1a3b-4c5d-8e9f-0a1b2c3d4e5f", "topicId": "3c9a7e52-6d1f-4b8a-9e2c-5f4d3b2a1c0e", "title": "Collections trong Java", "preview": "List, Set, Map. HashMap không giữ thứ tự; TreeMap sắp theo khoá.", "date": "2026-11-21", "cardCount": 1, "version": 1, "createdAt": "2026-11-21T07:40:00+07:00", "updatedAt": "2026-11-21T07:40:00+07:00"}
+                nextCursor: null
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      tags: [notes]
+      operationId: createNote
+      summary: Tạo ghi chú trong chủ đề
+      description: Chủ đề phải tồn tại (KNOW-1.5). Nội dung dạng khối, tối đa 200 khối (NOTE-1.4).
+      x-ticket: BE-05
+      x-uac: [KNOW-1.5, NOTE-1.2, NOTE-1.4]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateNoteRequest' }
+            example:
+              id: 7d2e4f60-1a3b-4c5d-8e9f-0a1b2c3d4e5f
+              title: Collections trong Java
+              blocks:
+                - { id: 0f1e2d3c-4b5a-4968-8776-655443322110, type: heading, level: 2, text: "List, Set, Map" }
+                - { id: 1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d, type: paragraph, text: "HashMap không giữ thứ tự; TreeMap sắp theo khoá." }
+      responses:
+        '201':
+          description: Đã tạo
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Note' }
+              examples:
+                note: { $ref: '#/components/examples/note' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '404':
+          description: Chủ đề không tồn tại
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { code: TOPIC_NOT_FOUND, message: "Chủ đề không còn tồn tại. Vui lòng chọn chủ đề khác." }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '422': { $ref: '#/components/responses/IdempotencyKeyReused' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /v1/notes/{id}:
+    parameters:
+      - $ref: '#/components/parameters/NoteId'
+    get:
+      tags: [notes]
+      operationId: getNote
+      summary: Xem ghi chú đầy đủ
+      x-ticket: BE-05
+      x-uac: [NOTE-1.4]
+      responses:
+        '200':
+          description: Ghi chú
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Note' }
+              examples:
+                note: { $ref: '#/components/examples/note' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    put:
+      tags: [notes]
+      operationId: updateNote
+      summary: Sửa ghi chú (thay toàn bộ tiêu đề và khối)
+      description: |
+        Gửi `version` là phiên bản app đang sửa. Khớp thì lưu và trả `version + 1`.
+        Lệch thì trả `409 VERSION_CONFLICT` kèm bản hiện tại trong `current`, không ghi đè (NOTE-1.5).
+      x-ticket: BE-05
+      x-uac: [NOTE-1.2, NOTE-1.5]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateNoteRequest' }
+            example:
+              version: 3
+              title: Collections trong Java
+              blocks:
+                - { id: 1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d, type: paragraph, text: "HashMap không giữ thứ tự; TreeMap sắp theo khoá; LinkedHashMap giữ thứ tự chèn." }
+      responses:
+        '200':
+          description: Đã lưu
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Note' }
+              examples:
+                note: { $ref: '#/components/examples/note' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Lệch phiên bản (kèm bản hiện tại) hoặc yêu cầu trùng đang chạy
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/VersionConflictError' }
+              example:
+                code: VERSION_CONFLICT
+                message: "Nội dung đã được sửa trên thiết bị khác. Vui lòng xem bản mới nhất."
+                current: {"id": "7d2e4f60-1a3b-4c5d-8e9f-0a1b2c3d4e5f", "topicId": "3c9a7e52-6d1f-4b8a-9e2c-5f4d3b2a1c0e", "title": "Collections trong Java", "date": "2026-11-21", "blocks": [{"id": "0f1e2d3c-4b5a-4968-8776-655443322110", "type": "heading", "level": 2, "text": "List, Set, Map"}, {"id": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d", "type": "paragraph", "text": "HashMap không giữ thứ tự; TreeMap sắp theo khoá."}], "cardCount": 1, "version": 1, "createdAt": "2026-11-21T07:40:00+07:00", "updatedAt": "2026-11-21T07:40:00+07:00"}
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '422': { $ref: '#/components/responses/IdempotencyKeyReused' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      tags: [notes]
+      operationId: deleteNote
+      summary: Xoá ghi chú (thẻ giữ lại)
+      description: Thẻ tạo từ ghi chú không bị xoá; sau đó thẻ trả `noteDeleted = true` (CARD-1.4).
+      x-ticket: BE-05
+      x-uac: [CARD-1.4, KNOW-1.3]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      responses:
+        '204': { description: "Đã xoá" }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /v1/notes/{id}/cards:
+    parameters:
+      - $ref: '#/components/parameters/NoteId'
+    post:
+      tags: [cards]
+      operationId: createCard
+      summary: Tạo thẻ từ ghi chú
+      description: |
+        Chủ đề lấy theo ghi chú (CARD-1.1). `front` và `whatToDo` bắt buộc; `keywords`, `pitfalls`
+        tuỳ chọn (CARD-1.2). Gọi liên tiếp để tạo nhiều thẻ (CARD-1.3). Thẻ mới ở trạng thái `new` (CARD-1.5).
+      x-ticket: BE-06
+      x-uac: [CARD-1.1, CARD-1.2, CARD-1.3, CARD-1.5, KNOW-1.5]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateCardRequest' }
+            example:
+              id: 5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b
+              front: HashMap và TreeMap khác nhau thế nào?
+              whatToDo: Nói về thứ tự khoá và độ phức tạp get/put.
+              keywords: "thứ tự, O(1), O(log n)"
+              pitfalls: TreeMap không nhận khoá null.
+      responses:
+        '201':
+          description: Đã tạo
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Card' }
+              examples:
+                card: { $ref: '#/components/examples/card' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/IdempotencyKeyReused' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /v1/topics/{id}/cards:
+    parameters:
+      - $ref: '#/components/parameters/TopicId'
+    get:
+      tags: [cards]
+      operationId: listTopicCards
+      summary: Thẻ của chủ đề, lọc theo trạng thái, nhóm theo ghi chú nguồn
+      description: |
+        Trạng thái theo mục 3 của đặc tả: `new` chưa ôn lần nào; `due` đã ôn ít nhất một lần và ngày ôn kế
+        tiếp là hôm nay hoặc đã qua; `learned` khoảng cách hiện tại ≥ 7 ngày (CARD-2.2).
+        Nhóm theo ghi chú nguồn (thẻ có ghi chú đã xoá vào nhóm `noteDeleted = true`). Một nhóm có thể
+        kéo sang trang sau: trang sau bắt đầu bằng nhóm cùng `noteId`, app nối vào nhóm đã có (CARD-2.1, CARD-2.4).
+      x-ticket: BE-10
+      x-uac: [CARD-2.1, CARD-2.2, CARD-2.4]
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema: { type: string, enum: [all, due, new, learned], default: all }
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: Một trang thẻ đã nhóm
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CardGroupPage' }
+              example:
+                groups:
+                  - noteId: 7d2e4f60-1a3b-4c5d-8e9f-0a1b2c3d4e5f
+                    noteTitle: Collections trong Java
+                    noteDeleted: false
+                    cardCount: 1
+                    cards:
+                      - {"id": "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b", "topicId": "3c9a7e52-6d1f-4b8a-9e2c-5f4d3b2a1c0e", "noteId": "7d2e4f60-1a3b-4c5d-8e9f-0a1b2c3d4e5f", "noteTitle": "Collections trong Java", "noteDeleted": false, "front": "HashMap và TreeMap khác nhau thế nào?", "whatToDo": "Nói về thứ tự khoá và độ phức tạp get/put.", "keywords": "thứ tự, O(1), O(log n)", "pitfalls": "TreeMap không nhận khoá null.", "status": "new", "due": false, "step": 0, "intervalDays": null, "nextReviewDate": null, "lastReviewedAt": null, "version": 1, "createdAt": "2026-11-21T07:45:00+07:00", "updatedAt": "2026-11-21T07:45:00+07:00"}
+                nextCursor: null
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /v1/cards/{id}:
+    parameters:
+      - $ref: '#/components/parameters/CardId'
+    put:
+      tags: [cards]
+      operationId: updateCard
+      summary: Sửa nội dung thẻ
+      description: Không đổi lịch ôn. Lệch `version` trả `409 VERSION_CONFLICT` kèm `current`.
+      x-ticket: BE-06
+      x-uac: [CARD-1.2]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateCardRequest' }
+            example:
+              version: 1
+              front: HashMap và TreeMap khác nhau thế nào?
+              whatToDo: Nói về thứ tự khoá, độ phức tạp và khoá null.
+              keywords: "thứ tự, O(1), O(log n)"
+              pitfalls: TreeMap không nhận khoá null.
+      responses:
+        '200':
+          description: Đã lưu
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Card' }
+              examples:
+                card: { $ref: '#/components/examples/card' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Lệch phiên bản
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CardVersionConflictError' }
+              example:
+                code: VERSION_CONFLICT
+                message: "Nội dung đã được sửa trên thiết bị khác. Vui lòng xem bản mới nhất."
+                current: {"id": "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b", "topicId": "3c9a7e52-6d1f-4b8a-9e2c-5f4d3b2a1c0e", "noteId": "7d2e4f60-1a3b-4c5d-8e9f-0a1b2c3d4e5f", "noteTitle": "Collections trong Java", "noteDeleted": false, "front": "HashMap và TreeMap khác nhau thế nào?", "whatToDo": "Nói về thứ tự khoá và độ phức tạp get/put.", "keywords": "thứ tự, O(1), O(log n)", "pitfalls": "TreeMap không nhận khoá null.", "status": "new", "due": false, "step": 0, "intervalDays": null, "nextReviewDate": null, "lastReviewedAt": null, "version": 1, "createdAt": "2026-11-21T07:45:00+07:00", "updatedAt": "2026-11-21T07:45:00+07:00"}
+        '422': { $ref: '#/components/responses/IdempotencyKeyReused' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      tags: [cards]
+      operationId: deleteCard
+      summary: Xoá thẻ
+      x-ticket: BE-06
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      responses:
+        '204': { description: "Đã xoá" }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Access token từ `/v1/auth/login` hoặc `/v1/auth/refresh`. App coi token là chuỗi mờ.
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema: { type: string, pattern: '^[A-Za-z0-9_-]{8,128}$' }
+      example: 11111111-2222-4333-8444-555555555555
+    IdempotencyKeyOptional:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema: { type: string, pattern: '^[A-Za-z0-9_-]{8,128}$' }
+    TopicId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    NoteId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    CardId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    Limit:
+      name: limit
+      in: query
+      required: false
+      schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      schema: { type: string }
+
+  headers:
+    RetryAfter:
+      description: Số giây nên chờ trước khi thử lại
+      schema: { type: integer, minimum: 1 }
+
+  responses:
+    BadRequest:
+      description: Dữ liệu không hợp lệ (VALIDATION_FAILED, INVALID_CURSOR, IDEMPOTENCY_KEY_REQUIRED)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { code: VALIDATION_FAILED, message: "Dữ liệu gửi lên chưa hợp lệ. Vui lòng kiểm tra lại." }
+    Unauthorized:
+      description: |
+        Thiếu header Authorization (API Gateway trả `{"message":"Unauthorized"}`), hoặc phiên không hợp lệ
+        (service trả `{code: UNAUTHORIZED, ...}`).
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - { $ref: '#/components/schemas/Error' }
+              - { $ref: '#/components/schemas/GatewayError' }
+          example: { message: Unauthorized }
+    GatewayForbidden:
+      description: Token sai hoặc hết hạn (do API Gateway trả). App gọi refresh một lần rồi về đăng nhập.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/GatewayError' }
+          example: { message: Forbidden }
+    NotFound:
+      description: Không tìm thấy (hoặc thuộc người dùng/gia đình khác)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { code: NOT_FOUND, message: "Không tìm thấy dữ liệu." }
+    Conflict:
+      description: ID đã tồn tại hoặc yêu cầu cùng Idempotency-Key đang chạy
+      headers:
+        Retry-After: { $ref: '#/components/headers/RetryAfter' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { code: ID_CONFLICT, message: "Dữ liệu với mã này đã tồn tại." }
+    IdempotencyKeyReused:
+      description: Idempotency-Key đã dùng cho một yêu cầu khác
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { code: IDEMPOTENCY_KEY_REUSED, message: "Mã chống gửi trùng đã được dùng cho một yêu cầu khác." }
+    PayloadTooLarge:
+      description: Nội dung vượt giới hạn
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { code: PAYLOAD_TOO_LARGE, message: "Nội dung quá lớn. Vui lòng chia nhỏ rồi thử lại." }
+    InternalError:
+      description: Lỗi hệ thống (không lộ chi tiết)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { code: INTERNAL_ERROR, message: "Đã có lỗi xảy ra. Vui lòng thử lại sau." }
+
+  schemas:
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: |
+            Mã ổn định. Danh sách hiện có: VALIDATION_FAILED, INVALID_CURSOR, IDEMPOTENCY_KEY_REQUIRED,
+            UNAUTHORIZED, SESSION_EXPIRED, AUTH_INVALID_CREDENTIALS, AUTH_LOCKED, FORBIDDEN, NOT_FOUND,
+            TOPIC_NOT_FOUND, ROUTE_NOT_FOUND, ID_CONFLICT, TOPIC_NAME_TAKEN, VERSION_CONFLICT,
+            IDEMPOTENCY_IN_PROGRESS, PAYLOAD_TOO_LARGE, IDEMPOTENCY_KEY_REUSED, TOO_MANY_REQUESTS,
+            INTERNAL_ERROR, NOT_IMPLEMENTED, SERVICE_UNAVAILABLE.
+        message:
+          type: string
+          description: Câu tiếng Việt hiển thị được cho người dùng
+    GatewayError:
+      type: object
+      required: [message]
+      properties:
+        message: { type: string, enum: [Unauthorized, Forbidden] }
+    VersionConflictError:
+      allOf:
+        - $ref: '#/components/schemas/Error'
+        - type: object
+          properties:
+            current: { $ref: '#/components/schemas/Note' }
+    CardVersionConflictError:
+      allOf:
+        - $ref: '#/components/schemas/Error'
+        - type: object
+          properties:
+            current: { $ref: '#/components/schemas/Card' }
+
+    LoginRequest:
+      type: object
+      required: [phone, password]
+      additionalProperties: false
+      properties:
+        phone: { type: string, minLength: 9, maxLength: 20, description: "0912345678, 912345678 hoặc +84912345678" }
+        password: { type: string, minLength: 1, maxLength: 128, format: password }
+    RefreshRequest:
+      type: object
+      required: [refreshToken]
+      additionalProperties: false
+      properties:
+        refreshToken: { type: string, minLength: 1, maxLength: 1024 }
+    Session:
+      type: object
+      required: [accessToken, accessTokenExpiresAt, refreshToken, sessionExpiresAt, user]
+      properties:
+        accessToken: { type: string, description: "Gửi trong header Authorization. Hạn ngắn (đề xuất 1 giờ)." }
+        accessTokenExpiresAt: { type: string, format: date-time }
+        refreshToken: { type: string, description: "Chỉ lưu Keychain. Dùng một lần, mỗi lần refresh nhận token mới." }
+        sessionExpiresAt: { type: string, format: date-time, description: "30 ngày kể từ lúc đăng nhập, không gia hạn" }
+        user: { $ref: '#/components/schemas/User' }
+    User:
+      type: object
+      required: [id, familyId, displayName, role, mustChangePassword]
+      properties:
+        id: { type: string, format: uuid }
+        familyId: { type: string, format: uuid }
+        displayName: { type: string }
+        role: { type: string, enum: [admin, member] }
+        mustChangePassword: { type: boolean, description: "Đăng nhập bằng mật khẩu tạm (AUTH-2.2, P1)" }
+
+    PublicConfig:
+      type: object
+      required: [values, version]
+      properties:
+        values:
+          type: object
+          additionalProperties: true
+          description: Khoá → giá trị đã có kiểu (string, number, boolean, object)
+        version: { type: integer, format: int64 }
+
+    Topic:
+      type: object
+      required: [id, name, noteCount, cardCount, createdAt, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 40 }
+        noteCount: { type: integer, minimum: 0 }
+        cardCount: { type: integer, minimum: 0 }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    TopicList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Topic' }
+    CreateTopicRequest:
+      type: object
+      required: [id, name]
+      additionalProperties: false
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 40 }
+
+    Block:
+      type: object
+      required: [id, type, text]
+      additionalProperties: false
+      properties:
+        id: { type: string, format: uuid }
+        type: { type: string, enum: [paragraph, heading, bullet, numbered, quote, code, todo] }
+        text: { type: string, maxLength: 1000 }
+        level: { type: integer, minimum: 1, maximum: 3, description: "Chỉ dùng cho heading" }
+        checked: { type: boolean, description: "Chỉ dùng cho todo" }
+    NoteSummary:
+      type: object
+      required: [id, topicId, title, preview, date, cardCount, version, createdAt, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        topicId: { type: string, format: uuid }
+        title: { type: string }
+        preview: { type: string, maxLength: 160, description: "Chữ thuần từ các khối đầu, đủ hai dòng mô tả" }
+        date: { type: string, format: date, description: "Ngày tạo theo giờ Việt Nam" }
+        cardCount: { type: integer, minimum: 0 }
+        version: { type: integer, minimum: 1 }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    NoteSummaryPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/NoteSummary' }
+        nextCursor: { type: string, nullable: true }
+    Note:
+      type: object
+      required: [id, topicId, title, date, blocks, cardCount, version, createdAt, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        topicId: { type: string, format: uuid }
+        title: { type: string, maxLength: 120 }
+        date: { type: string, format: date }
+        blocks:
+          type: array
+          maxItems: 200
+          items: { $ref: '#/components/schemas/Block' }
+        cardCount: { type: integer, minimum: 0 }
+        version: { type: integer, minimum: 1 }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    CreateNoteRequest:
+      type: object
+      required: [id, title, blocks]
+      additionalProperties: false
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string, minLength: 1, maxLength: 120 }
+        blocks:
+          type: array
+          maxItems: 200
+          items: { $ref: '#/components/schemas/Block' }
+    UpdateNoteRequest:
+      type: object
+      required: [version, title, blocks]
+      additionalProperties: false
+      properties:
+        version: { type: integer, minimum: 1 }
+        title: { type: string, minLength: 1, maxLength: 120 }
+        blocks:
+          type: array
+          maxItems: 200
+          items: { $ref: '#/components/schemas/Block' }
+
+    Card:
+      type: object
+      required: [id, topicId, noteId, noteTitle, noteDeleted, front, whatToDo, keywords, pitfalls, status, due, step, intervalDays, nextReviewDate, lastReviewedAt, version, createdAt, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        topicId: { type: string, format: uuid }
+        noteId: { type: string, format: uuid }
+        noteTitle: { type: string, nullable: true, description: "Để hiện \"Từ ghi chú: …\"; null khi ghi chú đã xoá" }
+        noteDeleted: { type: boolean, description: "true thì app hiện \"Ghi chú nguồn đã bị xoá\"" }
+        front: { type: string, description: "Mặt trước, chỉ câu hỏi" }
+        whatToDo: { type: string, description: "Mặt sau, \"Làm gì\"" }
+        keywords: { type: string, nullable: true, description: "Mặt sau, \"Từ khóa\"" }
+        pitfalls: { type: string, nullable: true, description: "Mặt sau, \"Bẫy\"" }
+        status: { type: string, enum: [new, learning, learned], description: "learning = đã ôn, khoảng cách < 7 ngày" }
+        due: { type: boolean, description: "Đã ôn ít nhất một lần và nextReviewDate ≤ hôm nay" }
+        step: { type: integer, minimum: 0, maximum: 7, description: "0 = chưa ôn; 1..7 ứng với 1, 3, 7, 14, 30, 60, 120 ngày" }
+        intervalDays: { type: integer, nullable: true }
+        nextReviewDate: { type: string, format: date, nullable: true }
+        lastReviewedAt: { type: string, format: date-time, nullable: true }
+        version: { type: integer, minimum: 1 }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    CreateCardRequest:
+      type: object
+      required: [id, front, whatToDo]
+      additionalProperties: false
+      properties:
+        id: { type: string, format: uuid }
+        front: { type: string, minLength: 1, maxLength: 300 }
+        whatToDo: { type: string, minLength: 1, maxLength: 1000 }
+        keywords: { type: string, maxLength: 300, nullable: true }
+        pitfalls: { type: string, maxLength: 1000, nullable: true }
+    UpdateCardRequest:
+      type: object
+      required: [version, front, whatToDo]
+      additionalProperties: false
+      properties:
+        version: { type: integer, minimum: 1 }
+        front: { type: string, minLength: 1, maxLength: 300 }
+        whatToDo: { type: string, minLength: 1, maxLength: 1000 }
+        keywords: { type: string, maxLength: 300, nullable: true }
+        pitfalls: { type: string, maxLength: 1000, nullable: true }
+    CardGroup:
+      type: object
+      required: [noteId, noteTitle, noteDeleted, cardCount, cards]
+      properties:
+        noteId: { type: string, format: uuid }
+        noteTitle: { type: string, nullable: true }
+        noteDeleted: { type: boolean }
+        cardCount: { type: integer, minimum: 0, description: "Tổng số thẻ của ghi chú khớp bộ lọc (không chỉ trang này)" }
+        cards:
+          type: array
+          items: { $ref: '#/components/schemas/Card' }
+    CardGroupPage:
+      type: object
+      required: [groups, nextCursor]
+      properties:
+        groups:
+          type: array
+          items: { $ref: '#/components/schemas/CardGroup' }
+        nextCursor: { type: string, nullable: true }
+
+  examples:
+    session:
+      value:
+        accessToken: at_example_not_a_real_token
+        accessTokenExpiresAt: "2026-11-23T10:00:00+07:00"
+        refreshToken: rt_example_not_a_real_token
+        sessionExpiresAt: "2026-12-23T09:00:00+07:00"
+        user:
+          id: 0e3f5a7c-9b1d-4e2f-8a4c-6b8d0f2a4c6e
+          familyId: 4a6c8e0f-2b4d-4f6a-8c0e-2f4a6c8e0b2d
+          displayName: Di
+          role: admin
+          mustChangePassword: false
+    topic:
+      value:
+        id: 3c9a7e52-6d1f-4b8a-9e2c-5f4d3b2a1c0e
+        name: Java
+        noteCount: 1
+        cardCount: 1
+        createdAt: "2026-11-20T21:00:00+07:00"
+        updatedAt: "2026-11-21T07:45:00+07:00"
+    noteSummary:
+      value:
+        id: 7d2e4f60-1a3b-4c5d-8e9f-0a1b2c3d4e5f
+        topicId: 3c9a7e52-6d1f-4b8a-9e2c-5f4d3b2a1c0e
+        title: Collections trong Java
+        preview: "List, Set, Map. HashMap không giữ thứ tự; TreeMap sắp theo khoá."
+        date: "2026-11-21"
+        cardCount: 1
+        version: 1
+        createdAt: "2026-11-21T07:40:00+07:00"
+        updatedAt: "2026-11-21T07:40:00+07:00"
+    note:
+      value:
+        id: 7d2e4f60-1a3b-4c5d-8e9f-0a1b2c3d4e5f
+        topicId: 3c9a7e52-6d1f-4b8a-9e2c-5f4d3b2a1c0e
+        title: Collections trong Java
+        date: "2026-11-21"
+        blocks:
+          - { id: 0f1e2d3c-4b5a-4968-8776-655443322110, type: heading, level: 2, text: "List, Set, Map" }
+          - { id: 1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d, type: paragraph, text: "HashMap không giữ thứ tự; TreeMap sắp theo khoá." }
+        cardCount: 1
+        version: 1
+        createdAt: "2026-11-21T07:40:00+07:00"
+        updatedAt: "2026-11-21T07:40:00+07:00"
+    card:
+      value:
+        id: 5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b
+        topicId: 3c9a7e52-6d1f-4b8a-9e2c-5f4d3b2a1c0e
+        noteId: 7d2e4f60-1a3b-4c5d-8e9f-0a1b2c3d4e5f
+        noteTitle: Collections trong Java
+        noteDeleted: false
+        front: HashMap và TreeMap khác nhau thế nào?
+        whatToDo: Nói về thứ tự khoá và độ phức tạp get/put.
+        keywords: "thứ tự, O(1), O(log n)"
+        pitfalls: TreeMap không nhận khoá null.
+        status: new
+        due: false
+        step: 0
+        intervalDays: null
+        nextReviewDate: null
+        lastReviewedAt: null
+        version: 1
+        createdAt: "2026-11-21T07:45:00+07:00"
+        updatedAt: "2026-11-21T07:45:00+07:00"
