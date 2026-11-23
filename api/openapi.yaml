@@ -522,6 +522,101 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '500': { $ref: '#/components/responses/InternalError' }
 
+  /v1/reviews:
+    post:
+      tags: [reviews]
+      operationId: createReview
+      summary: Ghi một lần chấm thẻ
+      description: |
+        App tự tính hàng đợi và lịch ôn để ôn offline; server áp cùng bảng quy tắc (bậc 1..7 = 1, 3, 7, 14, 30, 60, 120 ngày;
+        thẻ mới Đã thuộc → bậc 2, Chưa thuộc → bậc 1; thẻ cũ Đã thuộc → +1 bậc, Chưa thuộc → bậc 1), tính ngày ôn kế
+        từ ngày chấm theo giờ Việt Nam, và cộng vào số thẻ đã ôn của ngày đó. Gửi lại cùng `id` không chấm hai lần (REV-1.6).
+        Không đổi `version` của thẻ.
+      x-ticket: BE-08
+      x-uac: [REV-1.4, REV-1.6]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateReviewRequest' }
+            example: { id: 2b3c4d5e-6f70-4812-9a3b-4c5d6e7f8091, cardId: 5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b, result: good, reviewedAt: "2026-11-23T07:35:00+07:00" }
+      responses:
+        '201':
+          description: Đã chấm; trả thẻ với lịch ôn mới
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Card' }
+        '200':
+          description: Lần chấm này đã được ghi trước đó; trả thẻ hiện tại
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Card' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/IdempotencyKeyReused' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /v1/reviews/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    delete:
+      tags: [reviews]
+      operationId: undoReview
+      summary: Hoàn tác lần chấm gần nhất của thẻ
+      description: Thẻ quay về lịch ôn trước lần chấm, ngày đó bớt một thẻ (REV-2.3). Chỉ hoàn tác được lần chấm gần nhất của thẻ.
+      x-ticket: BE-08
+      x-uac: [REV-2.1, REV-2.2, REV-2.3]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      responses:
+        '200':
+          description: Đã hoàn tác; trả thẻ với lịch ôn cũ
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Card' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Không phải lần chấm gần nhất
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { code: REVIEW_NOT_LATEST, message: "Chỉ hoàn tác được lần chấm gần nhất của thẻ." }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /v1/review/history:
+    get:
+      tags: [reviews]
+      operationId: reviewHistory
+      summary: Số thẻ đã ôn theo ngày
+      description: Các ngày có ôn trong `days` ngày gần nhất (mặc định 70), cũ trước. App tính chuỗi ngày và ngày nghỉ từ đây (BE-09, BE-19).
+      x-ticket: BE-09
+      x-uac: [ROOM-1.2, REV-1.7, STRK-1.1, STRK-1.2]
+      parameters:
+        - name: days
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 400, default: 70 }
+      responses:
+        '200':
+          description: Lịch sử ôn
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReviewHistory' }
+              example: { today: "2026-11-23", days: [{ date: "2026-11-22", count: 12, good: 10, again: 2 }] }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
   /v1/quotes:
     get:
       tags: [dashboard]
@@ -984,6 +1079,8 @@ components:
         intervalDays: { type: integer, nullable: true }
         nextReviewDate: { type: string, format: date, nullable: true }
         lastReviewedAt: { type: string, format: date-time, nullable: true }
+        firstReviewedAt: { type: string, format: date-time, nullable: true, description: "Lần chấm đầu; app đếm thẻ mới đã mở hôm nay (tối đa 10)" }
+        lastReviewId: { type: string, format: uuid, nullable: true, description: "Lần chấm gần nhất, hoàn tác được" }
         version: { type: integer, minimum: 1 }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
@@ -1026,6 +1123,32 @@ components:
           type: array
           items: { $ref: '#/components/schemas/CardGroup' }
         nextCursor: { type: string, nullable: true }
+
+    CreateReviewRequest:
+      type: object
+      required: [id, cardId, result, reviewedAt]
+      additionalProperties: false
+      properties:
+        id: { type: string, format: uuid, description: "Mã lần chấm do app sinh; dùng để hoàn tác" }
+        cardId: { type: string, format: uuid }
+        result: { type: string, enum: [good, again], description: "good = Đã thuộc, again = Chưa thuộc" }
+        reviewedAt: { type: string, format: date-time, description: "Lúc chấm trên máy (ôn offline); không quá 30 ngày trước" }
+    ReviewDay:
+      type: object
+      required: [date, count, good, again]
+      properties:
+        date: { type: string, format: date }
+        count: { type: integer, minimum: 0 }
+        good: { type: integer, minimum: 0 }
+        again: { type: integer, minimum: 0 }
+    ReviewHistory:
+      type: object
+      required: [today, days]
+      properties:
+        today: { type: string, format: date }
+        days:
+          type: array
+          items: { $ref: '#/components/schemas/ReviewDay' }
 
     Quote:
       type: object

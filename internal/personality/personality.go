@@ -34,7 +34,7 @@ func NewService(o idempotency.Options) *Service {
 }
 
 // Register adds the routes served by this function. Keep in sync with template.yaml.
-// BE-04 topics, BE-05 notes, BE-06 cards, BE-10 card grid.
+// BE-04 topics, BE-05 notes, BE-06 cards, BE-10 card grid, BE-08/09 reviews.
 func (s *Service) Register(r *gin.Engine) {
 	v1 := r.Group("/v1", web.RequireIdentity())
 
@@ -51,4 +51,8 @@ func (s *Service) Register(r *gin.Engine) {
 	v1.GET("/topics/:id/cards", s.listCards)
 	v1.PUT("/cards/:id", s.writes, s.updateCard)
 	v1.DELETE("/cards/:id", s.deletes, s.deleteCard)
+
+	v1.POST("/reviews", s.writes, s.createReview)
+	v1.DELETE("/reviews/:id", s.deletes, s.undoReview)
+	v1.GET("/review/history", s.reviewHistory)
 }

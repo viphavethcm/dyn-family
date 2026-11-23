@@ -37,9 +37,13 @@ type cardItem struct {
 	IntervalDays   *int    `dynamodbav:"intervalDays"`
 	NextReviewDate *string `dynamodbav:"nextReviewDate"`
 	LastReviewedAt *string `dynamodbav:"lastReviewedAt"`
-	Version        int64   `dynamodbav:"version"`
-	CreatedAt      string  `dynamodbav:"createdAt"`
-	UpdatedAt      string  `dynamodbav:"updatedAt"`
+	// FirstReviewedAt: the app caps new cards at 10 per day (REV-1.5).
+	FirstReviewedAt *string `dynamodbav:"firstReviewedAt"`
+	// LastReviewID: only the latest grade can be undone (REV-2.3).
+	LastReviewID *string `dynamodbav:"lastReviewId"`
+	Version      int64   `dynamodbav:"version"`
+	CreatedAt    string  `dynamodbav:"createdAt"`
+	UpdatedAt    string  `dynamodbav:"updatedAt"`
 }
 
 // cardRef is CARDREF#<card>: finds a card by id for PUT/DELETE /cards/{id}.
@@ -50,24 +54,26 @@ type cardRef struct {
 
 // Card is the API shape (OpenAPI Card).
 type Card struct {
-	ID             string  `json:"id"`
-	TopicID        string  `json:"topicId"`
-	NoteID         string  `json:"noteId"`
-	NoteTitle      *string `json:"noteTitle"`
-	NoteDeleted    bool    `json:"noteDeleted"`
-	Front          string  `json:"front"`
-	WhatToDo       string  `json:"whatToDo"`
-	Keywords       *string `json:"keywords"`
-	Pitfalls       *string `json:"pitfalls"`
-	Status         string  `json:"status"`
-	Due            bool    `json:"due"`
-	Step           int     `json:"step"`
-	IntervalDays   *int    `json:"intervalDays"`
-	NextReviewDate *string `json:"nextReviewDate"`
-	LastReviewedAt *string `json:"lastReviewedAt"`
-	Version        int64   `json:"version"`
-	CreatedAt      string  `json:"createdAt"`
-	UpdatedAt      string  `json:"updatedAt"`
+	ID              string  `json:"id"`
+	TopicID         string  `json:"topicId"`
+	NoteID          string  `json:"noteId"`
+	NoteTitle       *string `json:"noteTitle"`
+	NoteDeleted     bool    `json:"noteDeleted"`
+	Front           string  `json:"front"`
+	WhatToDo        string  `json:"whatToDo"`
+	Keywords        *string `json:"keywords"`
+	Pitfalls        *string `json:"pitfalls"`
+	Status          string  `json:"status"`
+	Due             bool    `json:"due"`
+	Step            int     `json:"step"`
+	IntervalDays    *int    `json:"intervalDays"`
+	NextReviewDate  *string `json:"nextReviewDate"`
+	LastReviewedAt  *string `json:"lastReviewedAt"`
+	FirstReviewedAt *string `json:"firstReviewedAt"`
+	LastReviewID    *string `json:"lastReviewId"`
+	Version         int64   `json:"version"`
+	CreatedAt       string  `json:"createdAt"`
+	UpdatedAt       string  `json:"updatedAt"`
 }
 
 func cardPrefixForTopic(topicID string) string { return topicCardPrefix + topicID + "#" }
@@ -95,7 +101,7 @@ func (s *Service) toCard(c cardItem, noteTitle *string) Card {
 		ID: c.ID, TopicID: c.TopicID, NoteID: c.NoteID, NoteTitle: noteTitle, NoteDeleted: noteTitle == nil,
 		Front: c.Front, WhatToDo: c.WhatToDo, Keywords: c.Keywords, Pitfalls: c.Pitfalls,
 		Status: st, Due: due, Step: c.Step, IntervalDays: c.IntervalDays, NextReviewDate: c.NextReviewDate,
-		LastReviewedAt: c.LastReviewedAt, Version: c.Version, CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt,
+		LastReviewedAt: c.LastReviewedAt, FirstReviewedAt: c.FirstReviewedAt, LastReviewID: c.LastReviewID, Version: c.Version, CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt,
 	}
 }
 

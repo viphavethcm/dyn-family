@@ -357,6 +357,15 @@ Resources:
         DeleteCard:
           Type: HttpApi
           Properties: { ApiId: { Ref: IngressApi }, Method: DELETE, Path: "/v1/cards/{id}" }
+        CreateReview:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: POST, Path: "/v1/reviews" }
+        UndoReview:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: DELETE, Path: "/v1/reviews/{id}" }
+        ReviewHistory:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: GET, Path: "/v1/review/history" }
 
   UserFamilyFunction:
     Type: AWS::Serverless::Function
