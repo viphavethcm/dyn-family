@@ -144,23 +144,7 @@ func (a *Auth) login(c *gin.Context) {
 		}
 	}
 
-	sid, secret, err := newSessionSecret()
-	if err != nil {
-		web.Fail(c, err)
-		return
-	}
-	s := Session{
-		ID: sid, UserID: acc.UserID, FamilyID: acc.FamilyID, Role: acc.Role,
-		DisplayName: acc.DisplayName, MustChangePassword: acc.MustChangePassword,
-		SecretHash: hashSecret(secret), CreatedAt: now.Unix(),
-		SessionExpiresAt: now.Add(SessionDuration).Unix(),
-	}
-	s.ExpiresAt = s.SessionExpiresAt
-	if err := a.Store.CreateSession(ctx, s); err != nil {
-		web.Fail(c, err)
-		return
-	}
-	resp, err := a.respond(ctx, s, secret, now)
+	resp, err := a.newSession(ctx, acc, now)
 	if err != nil {
 		web.Fail(c, err)
 		return
@@ -220,6 +204,25 @@ func (a *Auth) refresh(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, resp)
+}
+
+// newSession starts a 30-day session for acc (login, password change).
+func (a *Auth) newSession(ctx context.Context, acc Account, now time.Time) (sessionResponse, error) {
+	sid, secret, err := newSessionSecret()
+	if err != nil {
+		return sessionResponse{}, err
+	}
+	s := Session{
+		ID: sid, UserID: acc.UserID, FamilyID: acc.FamilyID, Role: acc.Role,
+		DisplayName: acc.DisplayName, MustChangePassword: acc.MustChangePassword,
+		SecretHash: hashSecret(secret), CreatedAt: now.Unix(),
+		SessionExpiresAt: now.Add(SessionDuration).Unix(),
+	}
+	s.ExpiresAt = s.SessionExpiresAt
+	if err := a.Store.CreateSession(ctx, s); err != nil {
+		return sessionResponse{}, err
+	}
+	return a.respond(ctx, s, secret, now)
 }
 
 func (a *Auth) respond(ctx context.Context, s Session, secret string, now time.Time) (sessionResponse, error) {

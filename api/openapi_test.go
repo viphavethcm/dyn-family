@@ -53,10 +53,19 @@ func TestBE01_Sprint1And2EndpointsPresent(t *testing.T) {
 }
 
 // DoD: every POST/PUT outside /auth requires Idempotency-Key; DELETE accepts it.
+// Exempt like /v1/auth/*: their responses carry a secret (a temporary
+// password or new tokens), which the idempotency store must never keep
+// (BACKEND_BRIEF "Idempotency").
+var secretResponses = map[string]bool{
+	"/v1/family/members":                     true,
+	"/v1/family/members/{id}/reset-password": true,
+	"/v1/account/password":                   true,
+}
+
 func TestDoD_WritesTakeIdempotencyKey(t *testing.T) {
 	for path, item := range load(t).Paths.Map() {
 		for method, op := range item.Operations() {
-			if method == "GET" || strings.HasPrefix(path, "/v1/auth/") {
+			if method == "GET" || strings.HasPrefix(path, "/v1/auth/") || secretResponses[path] {
 				continue
 			}
 			p := findHeader(op, "Idempotency-Key")

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -43,13 +44,26 @@ func TestConfigRequiresIdentity(t *testing.T) {
 	}
 }
 
-// AUTH-1.7: there is no registration endpoint.
+// AUTH-1.7: there is no registration endpoint. Accounts are created only by
+// the signed-in family admin (BE-17); every other route needs a session.
 func TestAUTH17_NoRegistrationRoute(t *testing.T) {
-	for _, rt := range engine().Routes() {
-		switch rt.Method + " " + rt.Path {
-		case "POST /v1/auth/login", "POST /v1/auth/refresh", "GET /v1/config":
+	public := map[string]bool{"POST /v1/auth/login": true, "POST /v1/auth/refresh": true}
+	authed := map[string]bool{
+		"GET /v1/config": true, "GET /v1/family/members": true, "POST /v1/family/members": true,
+		"POST /v1/family/members/:id/reset-password": true, "POST /v1/account/password": true,
+	}
+	e := engine()
+	for _, rt := range e.Routes() {
+		key := rt.Method + " " + rt.Path
+		switch {
+		case public[key]:
+		case authed[key]:
+			path := strings.ReplaceAll(rt.Path, ":id", "x")
+			if r := webtest.Do(t, e, webtest.Request{Method: rt.Method, Path: path}); r.Status != 401 {
+				t.Errorf("%s must require a session, got %d", key, r.Status)
+			}
 		default:
-			t.Errorf("unexpected route %s %s", rt.Method, rt.Path)
+			t.Errorf("unexpected route %s", key)
 		}
 	}
 }

@@ -110,6 +110,7 @@ var di = Account{UserID: "11111111-1111-4111-8111-111111111111", FamilyID: "aaaa
 type harness struct {
 	engine   *gin.Engine
 	store    *memStore
+	members  *memMembers
 	clock    *movingClock
 	verifier *token.Verifier
 	logs     *bytes.Buffer
@@ -129,6 +130,9 @@ func newHarness(t *testing.T) *harness {
 	acc.PasswordHash = hash
 	store := newMemStore()
 	store.accounts[phone] = acc
+	members := newMemMembers(store)
+	members.profiles[di.UserID] = Profile{UserID: di.UserID, FamilyID: di.FamilyID, Role: di.Role, DisplayName: di.DisplayName, Phone: phone}
+	members.members[di.FamilyID+"/"+di.UserID] = Member{UserID: di.UserID, Role: di.Role, DisplayName: di.DisplayName}
 
 	_, key, _ := ed25519.GenerateKey(rand.Reader)
 	pub := key.Public().(ed25519.PublicKey)
@@ -141,8 +145,8 @@ func newHarness(t *testing.T) *harness {
 	(&Service{Config: fakeConfig{}, Auth: &Auth{
 		Store: store, Passwords: pw, Signers: staticSigner{token.NewSigner(key, "stg")},
 		Clock: clk, AccessTTL: func(context.Context) time.Duration { return time.Hour }, Log: log,
-	}}).Register(engine)
-	return &harness{engine: engine, store: store, clock: clk, verifier: verifier, logs: logs}
+	}, Members: members}).Register(engine)
+	return &harness{engine: engine, store: store, members: members, clock: clk, verifier: verifier, logs: logs}
 }
 
 func (h *harness) login(t *testing.T, phoneInput, pw string) webtest.Response {

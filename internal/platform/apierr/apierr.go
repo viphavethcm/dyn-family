@@ -61,6 +61,8 @@ var (
 	RouteNotFound          = newErr(http.StatusNotFound, "ROUTE_NOT_FOUND", "Không tìm thấy chức năng này.")
 	IDConflict             = newErr(http.StatusConflict, "ID_CONFLICT", "Dữ liệu với mã này đã tồn tại.")
 	TopicNameTaken         = newErr(http.StatusConflict, "TOPIC_NAME_TAKEN", "Bạn đã có chủ đề với tên này.")
+	PhoneTaken             = newErr(http.StatusConflict, "PHONE_TAKEN", "Số điện thoại này đã có tài khoản.")
+	WrongPassword          = newErr(http.StatusBadRequest, "WRONG_PASSWORD", "Mật khẩu hiện tại không đúng.")
 	ReviewNotLatest        = newErr(http.StatusConflict, "REVIEW_NOT_LATEST", "Chỉ hoàn tác được lần chấm gần nhất của thẻ.")
 	VersionConflict        = newErr(http.StatusConflict, "VERSION_CONFLICT", "Nội dung đã được sửa trên thiết bị khác. Vui lòng xem bản mới nhất.")
 	IdempotencyInProgress  = &Error{Status: http.StatusConflict, Code: "IDEMPOTENCY_IN_PROGRESS", Message: "Yêu cầu trước đó đang được xử lý. Vui lòng thử lại sau giây lát.", RetryAfterSeconds: 1}
@@ -77,7 +79,7 @@ var (
 var Catalog = []*Error{
 	ValidationFailed, InvalidCursor, IdempotencyKeyRequired, Unauthorized, SessionExpired,
 	InvalidCredentials, Forbidden, NotFound, TopicNotFound, RouteNotFound, IDConflict,
-	TopicNameTaken, VersionConflict, IdempotencyInProgress, PayloadTooLarge, IdempotencyKeyReused,
+	TopicNameTaken, ReviewNotLatest, PhoneTaken, WrongPassword, VersionConflict, IdempotencyInProgress, PayloadTooLarge, IdempotencyKeyReused,
 	AuthLocked, TooManyRequests, Internal, NotImplemented, ServiceUnavailable,
 }
 

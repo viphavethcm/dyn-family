@@ -55,6 +55,7 @@ func main() {
 	}
 
 	r := web.New(rt.Log)
-	(&user.Service{Config: rt.Config, Auth: auth}).Register(r)
+	members := user.DynamoMemberStore{Client: rt.Dynamo, Table: app.MustEnv(rt.Log, "TABLE_NAME")}
+	(&user.Service{Config: rt.Config, Auth: auth, Members: members}).Register(r)
 	lambda.Start(web.Lambda(r, stage))
 }

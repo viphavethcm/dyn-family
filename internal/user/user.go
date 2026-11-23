@@ -17,8 +17,9 @@ type PublicConfig interface {
 
 // Service holds the dependencies of family-hub-user.
 type Service struct {
-	Config PublicConfig
-	Auth   *Auth
+	Config  PublicConfig
+	Auth    *Auth
+	Members MemberStore
 }
 
 // Register adds the routes served by family-hub-user. Keep in sync with template.yaml.
@@ -30,6 +31,13 @@ func (s *Service) Register(r *gin.Engine) {
 
 	authed := v1.Group("", web.RequireIdentity())
 	authed.GET("/config", s.getConfig)
+
+	// BE-17: family accounts. No idempotency store: temporary passwords
+	// must never be stored in plain text.
+	authed.GET("/family/members", s.listMembers)
+	authed.POST("/family/members", s.createMember)
+	authed.POST("/family/members/:id/reset-password", s.resetPassword)
+	authed.POST("/account/password", s.changePassword)
 }
 
 func (s *Service) getConfig(c *gin.Context) {

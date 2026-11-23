@@ -92,7 +92,9 @@ cache 60 s, lỗi đọc thì dùng bản cũ hoặc mặc định (thử lại 
 - Item `pk = IDEMP#<userId>`, `sk = KEY#<Idempotency-Key>` trong bảng của chính service.
 - Lưu: trạng thái, hash SHA-256 của method + path + body, status + body phản hồi, `lockUntil` (30 s), TTL 7 ngày.
 - Lần đầu ghi bằng `attribute_not_exists`. Gửi lại: replay phản hồi. Body khác: 422. Đang chạy: 409. 5xx: xoá khoá để thử lại.
-- Không dùng cho `/auth/*` để token không bao giờ nằm trong DB.
+- Không dùng cho `/auth/*` để token không bao giờ nằm trong DB. Cùng lý do, không dùng cho `POST /v1/family/members`,
+  `POST /v1/family/members/{id}/reset-password` (trả mật khẩu tạm) và `POST /v1/account/password` (trả phiên mới) (BE-17).
+  Gửi lại tạo thành viên trả `409 PHONE_TAKEN`; đặt lại/đổi mật khẩu gửi lại chỉ ra mật khẩu mới khác, không hại.
 - Body phản hồi lưu trong bảng (đã mã hoá at rest, hết hạn sau 7 ngày) có thể chứa nội dung ghi chú.
 
 ## 3. Bảo mật

@@ -138,9 +138,10 @@ Resources:
                 Action: [dynamodb:Query]
                 Resource:
                   Fn::GetAtt: [ProductConfigTable, Arn]
+              # Query lists family members (BE-17); new members are written in one transaction (PutItem).
               - Sid: AccountsLocksSessions
                 Effect: Allow
-                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem]
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem, dynamodb:Query]
                 Resource:
                   Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-user
               # The only secret in the system (S3): read-only, exactly one parameter.
@@ -288,6 +289,18 @@ Resources:
         GetConfig:
           Type: HttpApi
           Properties: { ApiId: { Ref: IngressApi }, Method: GET, Path: /v1/config }
+        ListMembers:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: GET, Path: /v1/family/members }
+        CreateMember:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: POST, Path: /v1/family/members }
+        ResetPassword:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: POST, Path: "/v1/family/members/{id}/reset-password" }
+        ChangePassword:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: POST, Path: /v1/account/password }
 
   UserAuthorizerFunction:
     Type: AWS::Serverless::Function

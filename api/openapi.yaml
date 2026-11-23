@@ -757,6 +757,139 @@ paths:
         '422': { $ref: '#/components/responses/IdempotencyKeyReused' }
         '500': { $ref: '#/components/responses/InternalError' }
 
+  /v1/family/members:
+    get:
+      tags: [family]
+      operationId: listMembers
+      summary: Thành viên gia đình (chỉ admin)
+      description: Số điện thoại chỉ hiện 3 số cuối.
+      x-ticket: BE-17
+      x-uac: [AUTH-2.1]
+      responses:
+        '200':
+          description: Danh sách
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/FamilyMember' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      tags: [family]
+      operationId: createMember
+      summary: Admin tạo tài khoản cho người nhà
+      description: |
+        Sinh mật khẩu tạm, trả về đúng một lần (`Cache-Control: no-store`); lần đăng nhập đầu bắt buộc đổi mật khẩu.
+        Không dùng Idempotency-Key để mật khẩu tạm không bao giờ được lưu ngoài bản băm. Gửi lại cùng SĐT trả `409 PHONE_TAKEN`.
+      x-ticket: BE-17
+      x-uac: [AUTH-2.1, AUTH-2.2]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone, displayName]
+              additionalProperties: false
+              properties:
+                phone: { type: string, example: "0912345678" }
+                displayName: { type: string, minLength: 1, maxLength: 40 }
+      responses:
+        '201':
+          description: Đã tạo
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [member, tempPassword]
+                properties:
+                  member: { $ref: '#/components/schemas/FamilyMember' }
+                  tempPassword: { type: string, description: "Hiện một lần cho admin" }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '409':
+          description: SĐT đã có tài khoản
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { code: PHONE_TAKEN, message: "Số điện thoại này đã có tài khoản." }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /v1/family/members/{id}/reset-password:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [family]
+      operationId: resetMemberPassword
+      summary: Admin đặt lại mật khẩu tạm cho người nhà
+      description: Mật khẩu cũ hết tác dụng; lần đăng nhập kế tiếp bắt buộc đổi (AUTH-2.3).
+      x-ticket: BE-17
+      x-uac: [AUTH-2.3]
+      responses:
+        '200':
+          description: Mật khẩu tạm mới
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tempPassword]
+                properties:
+                  tempPassword: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /v1/account/password:
+    post:
+      tags: [auth]
+      operationId: changePassword
+      summary: Đổi mật khẩu
+      description: Cần mật khẩu hiện tại; sai thì tính như một lần đăng nhập sai. Thành công trả phiên mới với `mustChangePassword = false` (AUTH-2.2).
+      x-ticket: BE-17
+      x-uac: [AUTH-2.2]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currentPassword, newPassword]
+              additionalProperties: false
+              properties:
+                currentPassword: { type: string }
+                newPassword: { type: string, minLength: 8, maxLength: 128 }
+      responses:
+        '200':
+          description: Phiên mới
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Session' }
+        '400':
+          description: Mật khẩu mới không hợp lệ hoặc mật khẩu hiện tại sai (`WRONG_PASSWORD`)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '429':
+          description: Sai mật khẩu quá nhiều lần
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { code: AUTH_LOCKED, message: "Thử lại sau 15 phút" }
+        '500': { $ref: '#/components/responses/InternalError' }
+
   /v1/quotes:
     get:
       tags: [dashboard]
@@ -1039,7 +1172,7 @@ components:
           description: |
             Mã ổn định. Danh sách hiện có: VALIDATION_FAILED, INVALID_CURSOR, IDEMPOTENCY_KEY_REQUIRED,
             UNAUTHORIZED, SESSION_EXPIRED, AUTH_INVALID_CREDENTIALS, AUTH_LOCKED, FORBIDDEN, NOT_FOUND,
-            TOPIC_NOT_FOUND, ROUTE_NOT_FOUND, ID_CONFLICT, TOPIC_NAME_TAKEN, VERSION_CONFLICT,
+            TOPIC_NOT_FOUND, ROUTE_NOT_FOUND, ID_CONFLICT, TOPIC_NAME_TAKEN, REVIEW_NOT_LATEST, PHONE_TAKEN, WRONG_PASSWORD, VERSION_CONFLICT,
             IDEMPOTENCY_IN_PROGRESS, PAYLOAD_TOO_LARGE, IDEMPOTENCY_KEY_REUSED, TOO_MANY_REQUESTS,
             INTERNAL_ERROR, NOT_IMPLEMENTED, SERVICE_UNAVAILABLE.
         message:
@@ -1347,6 +1480,15 @@ components:
               createdAt: { type: string, format: date-time }
         version: { type: integer }
         createdAt: { type: string, format: date-time }
+
+    FamilyMember:
+      type: object
+      required: [id, displayName, role, phone]
+      properties:
+        id: { type: string, format: uuid }
+        displayName: { type: string }
+        role: { type: string, enum: [admin, member] }
+        phone: { type: string, description: "Chỉ 3 số cuối, ví dụ \"••• ••• 896\"" }
 
     Quote:
       type: object
