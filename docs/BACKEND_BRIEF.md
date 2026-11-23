@@ -25,8 +25,16 @@ Cập nhật theo từng ticket (DoD). Mỗi quyết định ghi: chọn gì, v�
 - Route khai báo ở hai nơi: Gin (`:id`) và `template.yaml` (`{id}`). Test `TestRoutesMatchCodeTemplateAndOpenAPI`
   bắt buộc code, gateway và OpenAPI có cùng danh sách route.
 - Region `ap-southeast-1` (Di xác nhận), truyền lúc deploy, không có trong template.
-- Tên Lambda không có hậu tố môi trường (Di chốt). Bảng và stage có hậu tố `-prod`/`prod`.
-  Khi thêm `stg`: dùng tài khoản AWS riêng (đề xuất) hoặc thêm hậu tố vào tên Lambda.
+- **stg và prod dùng chung tài khoản 864589134711** (Di chốt 2026-11-23), tách theo nhánh: `release/stg` deploy stg
+  (tự động, không duyệt), `release/prod` deploy prod (có bước duyệt change set). Mỗi môi trường một stack pipeline.
+- Tên: prod giữ tên gọn (`family-hub-user`, `family-hub-ingress-apigw`), stg thêm `-stg`
+  (`family-hub-user-stg`, `family-hub-ingress-apigw-stg`). Bảng luôn có hậu tố (`family-hub-user-prod`,
+  `family-hub-user-stg`); stage API Gateway là `prod`/`stg`.
+- Cách ly stg/prod trong cùng tài khoản: role deploy và permissions boundary của prod **liệt kê đúng 4 tên Lambda/log group**;
+  của stg chỉ được `*-stg`. Bảng và role đã tách theo `-<stage>`. Test `TestStgDeployCannotTouchProd`.
+  **Chưa tách được:** quyền API Gateway (`/apis/*`) vì ID API do AWS sinh, nên về lý thuyết role deploy stg sửa được API prod
+  nếu template có lỗi. Chấp nhận ở MVP; tách hẳn thì dùng tài khoản riêng cho stg.
+- Chung tài khoản thì chung free tier và chung hạn mức (ví dụ Lambda concurrency của tài khoản).
 
 ## 2. DynamoDB
 
@@ -98,13 +106,14 @@ Test chặn mọi wildcard ngoài danh sách này.
 
 | Nơi | Resource | Lý do |
 | --- | --- | --- |
-| Role Lambda, CodeBuild | `log-group:/aws/lambda/<tên>:log-stream:*` | Tên log stream do Lambda sinh |
+| Role Lambda | ARN của chính log group (dạng `...:log-group:<tên>:*`, lấy bằng `GetAtt`) | Tên log stream do Lambda sinh |
+| Role CodeBuild | ARN log group build của chính nó | Như trên |
 | Pipeline, CodeBuild, CloudFormation | `<artifact-bucket>/family-hub-<stage>/*` | Tên object artifact do CodePipeline/SAM sinh |
-| Role CloudFormation | `function:family-hub-*`, `role/family-hub-*-<stage>-role`, `table/family-hub-*-<stage>`, `log-group:/aws/lambda/family-hub-*` | Role deploy quản lý mọi tài nguyên của app theo tiền tố. Role tạo ra **bắt buộc** gắn permissions boundary, nên không leo quyền được |
+| Role CloudFormation | prod: 4 tên Lambda/log group cụ thể (+`:*` của chính log group đó); stg: `function:family-hub-*-stg`, `log-group:/aws/lambda/family-hub-*-stg`; cả hai: `role/family-hub-*-<stage>-role`, `table/family-hub-*-<stage>` | Role deploy quản lý mọi tài nguyên của app theo tiền tố. Role tạo ra **bắt buộc** gắn permissions boundary, nên không leo quyền được |
 | Role CloudFormation | `log-group:*` chỉ cho `logs:DescribeLogGroups` | API này không hỗ trợ giới hạn theo tên |
 | Role CloudFormation | `apigateway ::/apis/*`, `::/tags/*` | ID API do AWS sinh |
 | Pipeline | `stack/family-hub-<stage>/*` | ARN stack có ID do AWS sinh |
-| Permissions boundary | `log-group:/aws/lambda/family-hub-*:log-stream:*`, `table/family-hub-*-<stage>` (+`/index/gsi1`) | Trần quyền chung cho mọi role của app |
+| Permissions boundary | prod: log stream của 4 log group cụ thể; stg: `log-group:/aws/lambda/family-hub-*-stg:log-stream:*`; cả hai: `table/family-hub-*-<stage>` (+`/index/gsi1`) | Trần quyền chung cho mọi role của app |
 | Bucket policy artifact | `Deny s3:*` khi không dùng TLS | Là lệnh cấm, không cấp quyền |
 
 Role CloudFormation **không có** `dynamodb:DeleteTable`: pipeline không xoá được bảng.

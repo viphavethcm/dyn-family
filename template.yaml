@@ -19,6 +19,11 @@ Parameters:
     AllowedValues: [debug, info, warn, error]
     Default: info
 
+Conditions:
+  # prod keeps short names (Di's choice); stg gets a "-stg" suffix so both live in one account.
+  IsProd:
+    Fn::Equals: [{ Ref: Stage }, prod]
+
 Globals:
   Function:
     Runtime: provided.al2023
@@ -33,7 +38,8 @@ Resources:
   IngressApi:
     Type: AWS::Serverless::HttpApi
     Properties:
-      Name: family-hub-ingress-apigw
+      Name:
+        Fn::If: [IsProd, family-hub-ingress-apigw, family-hub-ingress-apigw-stg]
       StageName:
         Ref: Stage
       DefaultRouteSettings:
@@ -150,16 +156,28 @@ Resources:
   # ---------------------------------------------------------------- Logs (S8: 30 days)
   UserLogGroup:
     Type: AWS::Logs::LogGroup
-    Properties: { LogGroupName: /aws/lambda/family-hub-user, RetentionInDays: 30 }
+    Properties:
+      LogGroupName:
+        Fn::If: [IsProd, /aws/lambda/family-hub-user, /aws/lambda/family-hub-user-stg]
+      RetentionInDays: 30
   UserAuthorizerLogGroup:
     Type: AWS::Logs::LogGroup
-    Properties: { LogGroupName: /aws/lambda/family-hub-user-authorizer, RetentionInDays: 30 }
+    Properties:
+      LogGroupName:
+        Fn::If: [IsProd, /aws/lambda/family-hub-user-authorizer, /aws/lambda/family-hub-user-authorizer-stg]
+      RetentionInDays: 30
   UserPersonalityLogGroup:
     Type: AWS::Logs::LogGroup
-    Properties: { LogGroupName: /aws/lambda/family-hub-user-personality, RetentionInDays: 30 }
+    Properties:
+      LogGroupName:
+        Fn::If: [IsProd, /aws/lambda/family-hub-user-personality, /aws/lambda/family-hub-user-personality-stg]
+      RetentionInDays: 30
   UserFamilyLogGroup:
     Type: AWS::Logs::LogGroup
-    Properties: { LogGroupName: /aws/lambda/family-hub-user-family, RetentionInDays: 30 }
+    Properties:
+      LogGroupName:
+        Fn::If: [IsProd, /aws/lambda/family-hub-user-family, /aws/lambda/family-hub-user-family-stg]
+      RetentionInDays: 30
 
   # ---------------------------------------------------------------- IAM (S5: one role per Lambda)
   UserRole:
@@ -182,7 +200,7 @@ Resources:
                 Effect: Allow
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
                 Resource:
-                  Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user:log-stream:*
+                  Fn::GetAtt: [UserLogGroup, Arn]
               - Sid: ReadProductConfig
                 Effect: Allow
                 Action: [dynamodb:Query]
@@ -210,7 +228,7 @@ Resources:
                 Effect: Allow
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
                 Resource:
-                  Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user-authorizer:log-stream:*
+                  Fn::GetAtt: [UserAuthorizerLogGroup, Arn]
 
   UserPersonalityRole:
     Type: AWS::IAM::Role
@@ -232,7 +250,7 @@ Resources:
                 Effect: Allow
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
                 Resource:
-                  Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user-personality:log-stream:*
+                  Fn::GetAtt: [UserPersonalityLogGroup, Arn]
               - Sid: OwnTableItems
                 Effect: Allow
                 Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:DeleteItem, dynamodb:Query]
@@ -264,7 +282,7 @@ Resources:
                 Effect: Allow
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
                 Resource:
-                  Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user-family:log-stream:*
+                  Fn::GetAtt: [UserFamilyLogGroup, Arn]
               - Sid: OwnTableItems
                 Effect: Allow
                 Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:DeleteItem, dynamodb:Query]
@@ -281,7 +299,8 @@ Resources:
     Type: AWS::Serverless::Function
     Metadata: { BuildMethod: makefile }
     Properties:
-      FunctionName: family-hub-user
+      FunctionName:
+        Fn::If: [IsProd, family-hub-user, family-hub-user-stg]
       Role:
         Fn::GetAtt: [UserRole, Arn]
       LoggingConfig:
@@ -320,7 +339,8 @@ Resources:
     Type: AWS::Serverless::Function
     Metadata: { BuildMethod: makefile }
     Properties:
-      FunctionName: family-hub-user-authorizer
+      FunctionName:
+        Fn::If: [IsProd, family-hub-user-authorizer, family-hub-user-authorizer-stg]
       Role:
         Fn::GetAtt: [UserAuthorizerRole, Arn]
       LoggingConfig:
@@ -337,7 +357,8 @@ Resources:
     Type: AWS::Serverless::Function
     Metadata: { BuildMethod: makefile }
     Properties:
-      FunctionName: family-hub-user-personality
+      FunctionName:
+        Fn::If: [IsProd, family-hub-user-personality, family-hub-user-personality-stg]
       Role:
         Fn::GetAtt: [UserPersonalityRole, Arn]
       LoggingConfig:
@@ -393,7 +414,8 @@ Resources:
     Type: AWS::Serverless::Function
     Metadata: { BuildMethod: makefile }
     Properties:
-      FunctionName: family-hub-user-family
+      FunctionName:
+        Fn::If: [IsProd, family-hub-user-family, family-hub-user-family-stg]
       Role:
         Fn::GetAtt: [UserFamilyRole, Arn]
       LoggingConfig:

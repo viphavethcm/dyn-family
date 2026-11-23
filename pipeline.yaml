@@ -33,6 +33,10 @@ Conditions:
       - Fn::Equals: [{ Ref: NotificationEmail }, ""]
   NeedsApproval:
     Fn::Equals: [{ Ref: RequireManualApproval }, "true"]
+  # prod and stg share one AWS account: prod names are listed exactly, stg is confined to "*-stg",
+  # so a stg deploy can never touch a prod function or log group.
+  IsProd:
+    Fn::Equals: [{ Ref: Stage }, prod]
 
 Resources:
   # ---------------------------------------------------------------- Artifacts
@@ -99,7 +103,13 @@ Resources:
             Effect: Allow
             Action: [logs:CreateLogStream, logs:PutLogEvents]
             Resource:
-              Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-*:log-stream:*
+              Fn::If:
+                - IsProd
+                - - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user:log-stream:*
+                  - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user-authorizer:log-stream:*
+                  - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user-personality:log-stream:*
+                  - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user-family:log-stream:*
+                - - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-*-stg:log-stream:*
           - Sid: AppTables
             Effect: Allow
             Action:
@@ -162,7 +172,13 @@ Resources:
                   - lambda:GetRuntimeManagementConfig
                   - lambda:PutRuntimeManagementConfig
                 Resource:
-                  Fn::Sub: arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:family-hub-*
+                  Fn::If:
+                    - IsProd
+                    - - Fn::Sub: arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:family-hub-user
+                      - Fn::Sub: arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:family-hub-user-authorizer
+                      - Fn::Sub: arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:family-hub-user-personality
+                      - Fn::Sub: arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:family-hub-user-family
+                    - - Fn::Sub: arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:family-hub-*-stg
               - Sid: RolesOnlyWithBoundary
                 Effect: Allow
                 Action: [iam:CreateRole, iam:PutRolePolicy, iam:DeleteRolePolicy, iam:PutRolePermissionsBoundary]
@@ -220,7 +236,18 @@ Resources:
                   - logs:UntagResource
                   - logs:ListTagsForResource
                 Resource:
-                  Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-*
+                  Fn::If:
+                    - IsProd
+                    - - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user
+                      - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user:*
+                      - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user-authorizer
+                      - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user-authorizer:*
+                      - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user-personality
+                      - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user-personality:*
+                      - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user-family
+                      - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user-family:*
+                    - - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-*-stg
+                      - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-*-stg:*
               - Sid: DescribeLogGroups
                 Effect: Allow
                 Action: [logs:DescribeLogGroups]

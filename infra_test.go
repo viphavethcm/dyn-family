@@ -43,6 +43,46 @@ func loadYAML(t *testing.T, path string) doc {
 	return d
 }
 
+var stages = []string{"prod", "stg"}
+
+// resolve evaluates a template for one stage: Fn::If on IsProd picks the stage's
+// branch (other conditions take the "true" branch, the most permissive one) and
+// ${Stage} inside Fn::Sub is replaced by the stage name.
+func resolve(v any, stage string) any {
+	switch t := v.(type) {
+	case doc:
+		if args, ok := t["Fn::If"].([]any); ok && len(t) == 1 && len(args) == 3 {
+			if args[0] == "IsProd" && stage != "prod" {
+				return resolve(args[2], stage)
+			}
+			return resolve(args[1], stage)
+		}
+		out := doc{}
+		for k, child := range t {
+			if k == "Fn::Sub" {
+				if s, ok := child.(string); ok {
+					out[k] = strings.ReplaceAll(s, "${Stage}", stage)
+					continue
+				}
+			}
+			out[k] = resolve(child, stage)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, child := range t {
+			out[i] = resolve(child, stage)
+		}
+		return out
+	}
+	return v
+}
+
+func loadStage(t *testing.T, path, stage string) doc {
+	t.Helper()
+	return resolve(loadYAML(t, path), stage).(doc)
+}
+
 func resources(d doc, typ string) map[string]doc {
 	out := map[string]doc{}
 	for name, r := range d["Resources"].(doc) {
@@ -115,21 +155,29 @@ var appWildcards = []*regexp.Regexp{
 }
 
 var pipelineWildcards = append([]*regexp.Regexp{
-	regexp.MustCompile(`:log-group:/aws/lambda/family-hub-\*:log-stream:\*$`),
-	regexp.MustCompile(`^\$\{ArtifactBucket\.Arn\}/family-hub-\$\{Stage\}/\*$`),
-	regexp.MustCompile(`:function:family-hub-\*$`),
-	regexp.MustCompile(`:role/family-hub-\*-\$\{Stage\}-role$`),
-	regexp.MustCompile(`:table/family-hub-\*-\$\{Stage\}(/index/gsi1)?$`),
-	regexp.MustCompile(`:log-group:/aws/lambda/family-hub-\*$`),
+	regexp.MustCompile(`:log-group:/aws/lambda/family-hub-[a-z-]+:log-stream:\*$`),
+	regexp.MustCompile(`:log-group:/aws/lambda/family-hub-\*-stg(:log-stream)?:\*$`),
+	regexp.MustCompile(`:log-group:/aws/lambda/family-hub-[a-z-]+:\*$`),
+	regexp.MustCompile(`:log-group:/aws/lambda/family-hub-\*-stg$`),
+	regexp.MustCompile(`:function:family-hub-\*-stg$`),
+	regexp.MustCompile(`^\$\{ArtifactBucket\.Arn\}/family-hub-(prod|stg)/\*$`),
+	regexp.MustCompile(`:role/family-hub-\*-(prod|stg)-role$`),
+	regexp.MustCompile(`:table/family-hub-\*-(prod|stg)(/index/gsi1)?$`),
 	regexp.MustCompile(`:log-group:\*$`),
 	regexp.MustCompile(`::/apis/\*$`),
 	regexp.MustCompile(`::/tags/\*$`),
-	regexp.MustCompile(`:stack/family-hub-\$\{Stage\}/\*$`),
+	regexp.MustCompile(`:stack/family-hub-(prod|stg)/\*$`),
 }, appWildcards...)
 
 func checkLeastPrivilege(t *testing.T, file string, allowed []*regexp.Regexp) {
 	t.Helper()
-	sts := statements(loadYAML(t, file))
+	for _, stage := range stages {
+		checkStatements(t, file+"@"+stage, statements(loadStage(t, file, stage)), allowed)
+	}
+}
+
+func checkStatements(t *testing.T, file string, sts []doc, allowed []*regexp.Regexp) {
+	t.Helper()
 	if len(sts) == 0 {
 		t.Fatalf("%s: no statements found", file)
 	}
@@ -296,16 +344,71 @@ func TestS4_NoHardcodedAccountRegionOrKeys(t *testing.T) {
 	}
 }
 
-func TestNaming(t *testing.T) {
-	d := loadYAML(t, "template.yaml")
-	api := props(resources(d, "AWS::Serverless::HttpApi")["IngressApi"])
-	if api["Name"] != "family-hub-ingress-apigw" || str(api["StageName"]) != "Ref:Stage" {
-		t.Errorf("api naming: %v", api["Name"])
+var functionBases = []string{"family-hub-user", "family-hub-user-authorizer", "family-hub-user-personality", "family-hub-user-family"}
+
+// prod keeps short names; stg gets "-stg" so both stages share one AWS account.
+func TestNamingPerStage(t *testing.T) {
+	for _, stage := range stages {
+		suffix := ""
+		if stage != "prod" {
+			suffix = "-" + stage
+		}
+		d := loadStage(t, "template.yaml", stage)
+		api := props(resources(d, "AWS::Serverless::HttpApi")["IngressApi"])
+		if api["Name"] != "family-hub-ingress-apigw"+suffix || str(api["StageName"]) != "Ref:Stage" {
+			t.Errorf("%s: api name %v", stage, api["Name"])
+		}
+		want := map[string]bool{}
+		for _, b := range functionBases {
+			want[b+suffix] = true
+		}
+		groups := map[string]string{}
+		for name, g := range resources(d, "AWS::Logs::LogGroup") {
+			groups[name] = props(g)["LogGroupName"].(string)
+		}
+		for name, fn := range resources(d, "AWS::Serverless::Function") {
+			fnName, _ := props(fn)["FunctionName"].(string)
+			if !want[fnName] {
+				t.Errorf("%s/%s: unexpected function name %q", stage, name, fnName)
+			}
+			lg := str(props(fn)["LoggingConfig"].(doc)["LogGroup"])
+			if groups[strings.TrimPrefix(lg, "Ref:")] != "/aws/lambda/"+fnName {
+				t.Errorf("%s/%s: log group %q does not match function", stage, name, groups[strings.TrimPrefix(lg, "Ref:")])
+			}
+		}
 	}
-	want := map[string]bool{"family-hub-user": true, "family-hub-user-authorizer": true, "family-hub-user-personality": true, "family-hub-user-family": true}
-	for name, fn := range resources(d, "AWS::Serverless::Function") {
-		if !want[str(props(fn)["FunctionName"])] {
-			t.Errorf("%s: unexpected function name %v", name, props(fn)["FunctionName"])
+}
+
+// A stg deploy (same AWS account) must never be able to modify prod functions or log groups,
+// and prod lists its functions exactly.
+func TestStgDeployCannotTouchProd(t *testing.T) {
+	for _, stage := range stages {
+		d := loadStage(t, "pipeline.yaml", stage)
+		var sts []doc
+		for _, name := range []string{"CloudFormationRole", "AppPermissionsBoundary"} {
+			one := doc{"Resources": doc{name: d["Resources"].(doc)[name]}}
+			sts = append(sts, statements(one)...)
+		}
+		for _, s := range sts {
+			for _, r := range list(s["Resource"]) {
+				res := str(r)
+				if !strings.Contains(res, ":function:") && !strings.Contains(res, ":log-group:/aws/lambda/") {
+					continue
+				}
+				switch stage {
+				case "stg":
+					if !strings.Contains(res, "-stg") {
+						t.Errorf("stg role reaches non-stg resource %q", res)
+					}
+				case "prod":
+					if strings.Contains(res, ":function:") && strings.Contains(res, "*") {
+						t.Errorf("prod must list functions exactly, got %q", res)
+					}
+					if strings.Contains(res, "family-hub-*") {
+						t.Errorf("prod wildcard would include stg: %q", res)
+					}
+				}
+			}
 		}
 	}
 }

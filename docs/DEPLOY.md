@@ -74,10 +74,23 @@ Thiếu dòng nào thì code dùng mặc định an toàn.
 - Muốn quay về code cũ: `git revert` rồi push `release/prod`, duyệt change set như thường.
 - Dữ liệu: PITR khôi phục được bảng về bất kỳ thời điểm nào trong 35 ngày, ra một bảng mới.
 
-## 6. Thêm `stg` sau này
+## 6. Môi trường `stg` (cùng tài khoản với prod)
 
-Khuyến nghị dùng **tài khoản AWS riêng**: tên Lambda không có hậu tố nên sẽ trùng nếu dùng chung tài khoản.
-Ở tài khoản đó, lặp lại bước 1–2 với `Stage=stg BranchName=release/stg --stack-name family-hub-pipeline-stg`.
+Tạo pipeline thứ hai, nghe nhánh `release/stg`, **không** có bước duyệt:
+
+```sh
+aws cloudformation deploy \
+  --template-file pipeline.yaml \
+  --stack-name family-hub-pipeline-stg \
+  --capabilities CAPABILITY_NAMED_IAM \
+  --parameter-overrides Stage=stg RepositoryName=family-hub BranchName=release/stg \
+      RequireManualApproval=false NotificationEmail=<email-hoặc-để-trống> \
+  --region ap-southeast-1 --profile <profile>
+```
+
+Phát hành lên stg: `git push codecommit master:release/stg`. Sau đó stack `family-hub-stg` tạo các tài nguyên có hậu tố `-stg`
+(Lambda `family-hub-user-stg`…, API `family-hub-ingress-apigw-stg`, bảng `family-hub-*-stg`). Dữ liệu stg và prod tách riêng.
+Quy trình đề xuất: `master` → `release/stg` (thử) → `release/prod` (duyệt).
 
 ## 7. Nếu deploy báo `AccessDenied`
 
