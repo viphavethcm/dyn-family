@@ -28,19 +28,19 @@ import (
 const (
 	tempPasswordLength = 10
 	// No 0/O, 1/l/I: easy to read aloud and type.
-	tempPasswordAlphabet = "abcdefghjkmnpqrstuvwxyz23456789"
-	maxDisplayName       = 40
+	readableChars  = "abcdefghjkmnpqrstuvwxyz" + "23456789"
+	maxDisplayName = 40
 )
 
 func newTempPassword() (string, error) {
 	var b strings.Builder
-	n := big.NewInt(int64(len(tempPasswordAlphabet)))
+	n := big.NewInt(int64(len(readableChars)))
 	for range tempPasswordLength {
 		i, err := rand.Int(rand.Reader, n)
 		if err != nil {
 			return "", err
 		}
-		b.WriteByte(tempPasswordAlphabet[i.Int64()])
+		b.WriteByte(readableChars[i.Int64()])
 	}
 	return b.String(), nil
 }
