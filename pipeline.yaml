@@ -97,6 +97,10 @@ Resources:
   # CloudFormation uses this role to deploy stack family-hub-stg. It can only reach stg resources.
   StgCloudFormationRole:
     Type: AWS::IAM::Role
+    Metadata:
+      cfn-lint:
+        config:
+          ignore_checks: [W3037]
     Properties:
       RoleName: family-hub-stg-cloudformation-role
       AssumeRolePolicyDocument:
@@ -207,7 +211,9 @@ Resources:
                   Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:*
               - Sid: HttpApi
                 Effect: Allow
-                Action: [apigateway:GET, apigateway:POST, apigateway:PUT, apigateway:PATCH, apigateway:DELETE]
+                # TagResource is required by the AWS::ApiGatewayV2::Stage handler even though cfn-lint (W3037,
+                # ignored in Metadata) does not know the action; without it the first stg deploy failed.
+                Action: [apigateway:GET, apigateway:POST, apigateway:PUT, apigateway:PATCH, apigateway:DELETE, apigateway:TagResource]
                 Resource:
                   - Fn::Sub: arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis
                   - Fn::Sub: arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis/*
@@ -248,6 +254,10 @@ Resources:
   # CloudFormation uses this role to deploy stack family-hub-prod. It can only reach prod resources.
   ProdCloudFormationRole:
     Type: AWS::IAM::Role
+    Metadata:
+      cfn-lint:
+        config:
+          ignore_checks: [W3037]
     Properties:
       RoleName: family-hub-prod-cloudformation-role
       AssumeRolePolicyDocument:
@@ -367,7 +377,9 @@ Resources:
                   Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:*
               - Sid: HttpApi
                 Effect: Allow
-                Action: [apigateway:GET, apigateway:POST, apigateway:PUT, apigateway:PATCH, apigateway:DELETE]
+                # TagResource is required by the AWS::ApiGatewayV2::Stage handler even though cfn-lint (W3037,
+                # ignored in Metadata) does not know the action; without it the first stg deploy failed.
+                Action: [apigateway:GET, apigateway:POST, apigateway:PUT, apigateway:PATCH, apigateway:DELETE, apigateway:TagResource]
                 Resource:
                   - Fn::Sub: arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis
                   - Fn::Sub: arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis/*
@@ -482,6 +494,7 @@ Resources:
                   - cloudformation:ExecuteChangeSet
                   - cloudformation:DeleteChangeSet
                   - cloudformation:DescribeStacks
+                  - cloudformation:DescribeStackEvents
                 Resource:
                   - Fn::Sub: arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/family-hub-stg/*
                   - Fn::Sub: arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/family-hub-prod/*
