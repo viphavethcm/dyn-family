@@ -26,3 +26,6 @@ prompt.Md
 *.jks
 samconfig.toml
 credentials
+
+# Local hand-off notes
+summary.md

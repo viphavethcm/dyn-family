@@ -2,7 +2,7 @@
 // profile (never deployed as a Lambda, no public registration API: AUTH-1.7).
 //
 //	AWS_PROFILE=familyhub go run ./cmd/admin keygen -stage stg
-//	AWS_PROFILE=familyhub go run ./cmd/admin create-family -stage stg -phone 0912345678 -name Di -family "Nhà Di"
+//	AWS_PROFILE=familyhub go run ./cmd/admin create-family -stage stg   (asks phone, names, password)
 //	AWS_PROFILE=familyhub go run ./cmd/admin clear-data
 //
 // Secrets are never printed: the signing key goes straight to SSM SecureString,
@@ -10,6 +10,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -21,6 +22,7 @@ import (
 	"io"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -64,7 +66,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: admin keygen -stage <stg|prod> [-rotate]\n       admin create-family -stage <stg|prod> -phone <phone> -name <display name> -family <family name>\n       admin clear-data")
+	fmt.Fprintln(os.Stderr, "usage: admin keygen -stage <stg|prod> [-rotate]\n       admin create-family -stage <stg|prod> [-phone <phone>] [-name <display name>] [-family <family name>]\n       admin clear-data")
 	os.Exit(2)
 }
 
@@ -171,12 +173,24 @@ func createFamily(ctx context.Context, args []string) error {
 	if err := validStage(*stage); err != nil {
 		return err
 	}
+	// Ask for anything not given as a flag: typing the phone number at a
+	// prompt keeps it out of the shell history (it is personal data).
+	in := bufio.NewReader(os.Stdin)
+	if *phoneIn == "" {
+		*phoneIn = prompt(in, "Số điện thoại (vd 0912345678): ")
+	}
 	phone, err := user.NormalizePhone(*phoneIn)
 	if err != nil {
 		return errors.New("phone is not a Vietnamese mobile number")
 	}
+	if *name == "" {
+		*name = prompt(in, "Tên hiển thị (vd Di): ")
+	}
+	if *family == "" {
+		*family = prompt(in, "Tên gia đình (vd Nhà Di): ")
+	}
 	if *name == "" || *family == "" {
-		return errors.New("-name and -family are required")
+		return errors.New("display name and family name are required")
 	}
 	password, err := readPassword()
 	if err != nil {
@@ -242,6 +256,12 @@ func createFamily(ctx context.Context, args []string) error {
 	}
 	fmt.Printf("created family %s and admin user %s in %s\n", familyID, userID, userTable())
 	return nil
+}
+
+func prompt(in *bufio.Reader, label string) string {
+	fmt.Fprint(os.Stderr, label)
+	line, _ := in.ReadString('\n')
+	return strings.TrimSpace(line)
 }
 
 func readPassword() (string, error) {
