@@ -16,6 +16,10 @@ type Occurrence struct {
 	Yearly    bool   `json:"yearly"`
 	Remind    bool   `json:"remind"`
 	DaysUntil int    `json:"daysUntil"`
+	// FirstDate and Version let the app edit or delete the whole series
+	// (DASH-5.3) with PUT /v1/events/{id}.
+	FirstDate string `json:"firstDate"`
+	Version   int64  `json:"version"`
 }
 
 // parseDate reads YYYY-MM-DD as a Vietnamese calendar day.
@@ -52,6 +56,7 @@ func Expand(events []Event, from, to, today time.Time) []Occurrence {
 		out = append(out, Occurrence{
 			EventID: e.ID, Name: e.Name, Date: day.Format(clock.DateLayout), Time: e.Time,
 			Yearly: e.Yearly, Remind: e.Remind, DaysUntil: daysBetween(today, day),
+			FirstDate: e.Date, Version: e.Version,
 		})
 	}
 	for _, e := range events {

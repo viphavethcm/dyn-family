@@ -1,0 +1,121 @@
+// Package media keeps goal photos in the private S3 bucket family-hub-media
+// (Di approved S3 on 2026-11-23: one bucket for stg and prod, every photo
+// flat under dreams/). The app never gets AWS credentials: it uploads with a
+// short presigned POST limited to one key, one content type and 5 MB, and
+// reads with a short presigned GET. Photos are only signed for goals in the
+// caller's own family partition (S7).
+package media
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+)
+
+const (
+	// Prefix of every goal photo.
+	DreamsPrefix = "dreams/"
+	// ContentType is the only type accepted (the app sends JPEG).
+	ContentType = "image/jpeg"
+	// MaxBytes caps one upload.
+	MaxBytes = 5 * 1024 * 1024
+	// UploadTTL and ReadTTL keep presigned URLs short-lived.
+	UploadTTL = 5 * time.Minute
+	ReadTTL   = 15 * time.Minute
+)
+
+// Upload is what the app needs for a multipart POST straight to S3.
+type Upload struct {
+	URL       string            `json:"url"`
+	Fields    map[string]string `json:"fields"`
+	ExpiresAt string            `json:"expiresAt"`
+}
+
+// Store signs uploads and reads and checks that an object exists.
+type Store interface {
+	PresignUpload(ctx context.Context, key string) (Upload, error)
+	PresignGet(ctx context.Context, key string) (string, error)
+	Exists(ctx context.Context, key string) (bool, error)
+}
+
+// S3 is the real Store.
+type S3 struct {
+	Client  *s3.Client
+	Presign *s3.PresignClient
+	Bucket  string
+	Now     func() time.Time
+}
+
+// NewS3 builds the store for a bucket.
+func NewS3(client *s3.Client, bucket string) *S3 {
+	return &S3{Client: client, Presign: s3.NewPresignClient(client), Bucket: bucket, Now: time.Now}
+}
+
+// PresignUpload signs a POST for exactly key, JPEG only, at most 5 MB.
+func (m *S3) PresignUpload(ctx context.Context, key string) (Upload, error) {
+	req, err := m.Presign.PresignPostObject(ctx, &s3.PutObjectInput{
+		Bucket: aws.String(m.Bucket), Key: aws.String(key),
+	}, func(o *s3.PresignPostOptions) {
+		o.Expires = UploadTTL
+		o.Conditions = []any{
+			[]any{"content-length-range", 1, MaxBytes},
+			map[string]string{"Content-Type": ContentType},
+		}
+	})
+	if err != nil {
+		return Upload{}, err
+	}
+	fields := map[string]string{"Content-Type": ContentType}
+	for k, v := range req.Values {
+		fields[k] = v
+	}
+	return Upload{URL: req.URL, Fields: fields, ExpiresAt: m.Now().Add(UploadTTL).UTC().Format(time.RFC3339)}, nil
+}
+
+// PresignGet signs a short read of key.
+func (m *S3) PresignGet(ctx context.Context, key string) (string, error) {
+	req, err := m.Presign.PresignGetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(m.Bucket), Key: aws.String(key),
+	}, s3.WithPresignExpires(ReadTTL))
+	if err != nil {
+		return "", err
+	}
+	return req.URL, nil
+}
+
+// Exists reports whether key was uploaded.
+func (m *S3) Exists(ctx context.Context, key string) (bool, error) {
+	_, err := m.Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(m.Bucket), Key: aws.String(key)})
+	var nf *types.NotFound
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.As(err, &nf):
+		return false, nil
+	default:
+		return false, err
+	}
+}
+
+// Memory is a Store for tests: keys become "uploaded" with MarkUploaded.
+type Memory struct{ uploaded map[string]bool }
+
+// NewMemory returns an empty in-memory store.
+func NewMemory() *Memory { return &Memory{uploaded: map[string]bool{}} }
+
+// MarkUploaded pretends the app finished uploading key.
+func (m *Memory) MarkUploaded(key string) { m.uploaded[key] = true }
+
+func (m *Memory) PresignUpload(_ context.Context, key string) (Upload, error) {
+	return Upload{URL: "https://media.example/upload", Fields: map[string]string{"key": key, "Content-Type": ContentType}}, nil
+}
+
+func (m *Memory) PresignGet(_ context.Context, key string) (string, error) {
+	return "https://media.example/" + key + "?signed", nil
+}
+
+func (m *Memory) Exists(_ context.Context, key string) (bool, error) { return m.uploaded[key], nil }

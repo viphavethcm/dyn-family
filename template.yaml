@@ -242,6 +242,12 @@ Resources:
                 Action: [dynamodb:Query]
                 Resource:
                   Fn::GetAtt: [ProductConfigTable, Arn]
+              # Signs presigned upload/read URLs for goal photos and checks an upload exists (BE-13).
+              - Sid: GoalPhotos
+                Effect: Allow
+                Action: [s3:PutObject, s3:GetObject]
+                Resource:
+                  Fn::Sub: arn:${AWS::Partition}:s3:::family-hub-media/dreams/*
 
   # ---------------------------------------------------------------- Lambdas
   UserFunction:
@@ -385,6 +391,7 @@ Resources:
           LOG_LEVEL:
             Ref: LogLevel
           TABLE_NAME: family-hub-user-family # shared with the other stage (data.yaml)
+          MEDIA_BUCKET: family-hub-media # goal photos, shared with the other stage (data.yaml)
           CONFIG_TABLE_NAME:
             Ref: ProductConfigTable
       Events:
@@ -406,6 +413,21 @@ Resources:
         HomeToday:
           Type: HttpApi
           Properties: { ApiId: { Ref: IngressApi }, Method: GET, Path: /v1/home/today }
+        NewGoalPhoto:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: POST, Path: /v1/goals/photos }
+        CreateGoal:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: POST, Path: /v1/goals }
+        ListGoals:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: GET, Path: /v1/goals }
+        GetGoal:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: GET, Path: "/v1/goals/{id}" }
+        Contribute:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: POST, Path: "/v1/goals/{id}/contributions" }
 
 Outputs:
   ApiUrl:

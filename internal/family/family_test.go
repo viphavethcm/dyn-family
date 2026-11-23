@@ -15,6 +15,7 @@ import (
 	"family-hub/internal/platform/clock"
 	"family-hub/internal/platform/idempotency"
 	"family-hub/internal/platform/logx"
+	"family-hub/internal/platform/media"
 	"family-hub/internal/platform/store"
 	"family-hub/internal/platform/web"
 	"family-hub/internal/platform/web/webtest"
@@ -37,6 +38,7 @@ func (noQuotes) JSON(context.Context, string, any) bool { return false }
 type harness struct {
 	engine *gin.Engine
 	clock  *movable
+	media  *media.Memory
 }
 
 func newHarness(t *testing.T) *harness {
@@ -44,11 +46,12 @@ func newHarness(t *testing.T) *harness {
 	clk := &movable{t: time.Date(2026, 11, 22, 9, 0, 0, 0, clock.Location)}
 	log := logx.New(&bytes.Buffer{}, slog.LevelDebug)
 	r := web.New(log)
+	photos := media.NewMemory()
 	NewService(idempotency.Options{
 		Store: store.NewMemory(), Clock: clk, Log: log,
 		TTL: func(context.Context) time.Duration { return time.Hour },
-	}, noQuotes{}).Register(r)
-	return &harness{engine: r, clock: clk}
+	}, noQuotes{}, photos).Register(r)
+	return &harness{engine: r, clock: clk, media: photos}
 }
 
 func (h *harness) do(t *testing.T, who authctx.Identity, method, path string, body any) webtest.Response {
@@ -212,6 +215,10 @@ func TestDASH53_EditAndDeleteWholeSeries(t *testing.T) {
 	all := h.list(t, di, "?month=2027-11")
 	if len(all.Items) != 1 || all.Items[0].Date != "2027-11-23" || all.Items[0].Name != "SN mẹ" {
 		t.Fatalf("whole series moved: %+v", all.Items)
+	}
+	// The occurrence carries what the app needs to edit the series.
+	if all.Items[0].FirstDate != "1965-11-23" || all.Items[0].Version != 2 {
+		t.Fatalf("firstDate/version: %+v", all.Items[0])
 	}
 	stale := h.do(t, di, "PUT", "/v1/events/"+momBirthday, map[string]any{"version": 1, "name": "x", "date": "1965-11-22"})
 	if stale.Status != 409 || stale.Code(t) != "VERSION_CONFLICT" || stale.JSON(t)["current"] == nil {

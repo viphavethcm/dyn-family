@@ -152,6 +152,7 @@ func statements(d doc) []doc {
 // Documented wildcard exceptions (docs/BACKEND_BRIEF.md, "Ngoại lệ S5").
 var appWildcards = []*regexp.Regexp{
 	regexp.MustCompile(`:log-group:/aws/lambda/family-hub-[a-z-]+:log-stream:\*$`),
+	regexp.MustCompile(`:s3:::family-hub-media/dreams/\*$`),
 }
 
 var pipelineWildcards = append([]*regexp.Regexp{
@@ -321,14 +322,14 @@ func TestS8_LogRetention30Days(t *testing.T) {
 
 // S1/S2/S3: environment variables only carry non-secret references.
 func TestS1_EnvironmentHasNoSecrets(t *testing.T) {
-	allowed := map[string]bool{"STAGE": true, "LOG_LEVEL": true, "TABLE_NAME": true, "CONFIG_TABLE_NAME": true}
+	allowed := map[string]bool{"STAGE": true, "LOG_LEVEL": true, "TABLE_NAME": true, "CONFIG_TABLE_NAME": true, "MEDIA_BUCKET": true}
 	for name, fn := range resources(loadYAML(t, "template.yaml"), "AWS::Serverless::Function") {
 		vars := props(fn)["Environment"].(doc)["Variables"].(doc)
 		for k, v := range vars {
 			if !allowed[k] || logx.IsSensitiveKey(k) {
 				t.Errorf("%s: env %s not allowed", name, k)
 			}
-			if _, isRef := v.(doc); !isRef && !(k == "TABLE_NAME" && contains(sharedTables, v.(string))) {
+			if _, isRef := v.(doc); !isRef && !(k == "TABLE_NAME" && contains(sharedTables, v.(string))) && !(k == "MEDIA_BUCKET" && v == "family-hub-media") {
 				t.Errorf("%s: env %s must be a Ref or a shared table name, got %v", name, k, v)
 			}
 		}
@@ -532,7 +533,7 @@ func TestRoutesMatchCodeTemplateAndOpenAPI(t *testing.T) {
 	code := map[string][]string{
 		"UserFunction":            ginKeys((&user.Service{}).Register),
 		"UserPersonalityFunction": ginKeys(personality.NewService(opts).Register),
-		"UserFamilyFunction":      ginKeys(family.NewService(opts, nil).Register),
+		"UserFamilyFunction":      ginKeys(family.NewService(opts, nil, nil).Register),
 		"UserAuthorizerFunction":  {},
 	}
 	tmpl, public := templateRoutes(t)

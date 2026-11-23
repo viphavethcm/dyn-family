@@ -102,6 +102,11 @@ Resources:
             Action: [ssm:GetParameter]
             Resource:
               Fn::Sub: arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/family-hub/stg/*
+          - Sid: GoalPhotos
+            Effect: Allow
+            Action: [s3:PutObject, s3:GetObject]
+            Resource:
+              Fn::Sub: arn:${AWS::Partition}:s3:::family-hub-media/dreams/*
 
   # CloudFormation uses this role to deploy stack family-hub-stg. It can only reach stg resources.
   StgCloudFormationRole:
@@ -268,6 +273,11 @@ Resources:
             Action: [ssm:GetParameter]
             Resource:
               Fn::Sub: arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/family-hub/prod/*
+          - Sid: GoalPhotos
+            Effect: Allow
+            Action: [s3:PutObject, s3:GetObject]
+            Resource:
+              Fn::Sub: arn:${AWS::Partition}:s3:::family-hub-media/dreams/*
 
   # CloudFormation uses this role to deploy stack family-hub-prod. It can only reach prod resources.
   ProdCloudFormationRole:
@@ -439,6 +449,26 @@ Resources:
                   - Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-user
                   - Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-user-personality
                   - Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-user-family
+              # The goal photo bucket only; no DeleteBucket, no object access.
+              - Sid: MediaBucket
+                Effect: Allow
+                Action:
+                  - s3:CreateBucket
+                  - s3:GetBucketLocation
+                  - s3:GetBucketPolicy
+                  - s3:PutBucketPolicy
+                  - s3:GetEncryptionConfiguration
+                  - s3:PutEncryptionConfiguration
+                  - s3:GetBucketPublicAccessBlock
+                  - s3:PutBucketPublicAccessBlock
+                  - s3:GetBucketOwnershipControls
+                  - s3:PutBucketOwnershipControls
+                  - s3:GetLifecycleConfiguration
+                  - s3:PutLifecycleConfiguration
+                  - s3:GetBucketTagging
+                  - s3:PutBucketTagging
+                Resource:
+                  Fn::Sub: arn:${AWS::Partition}:s3:::family-hub-media
 
   # ================================================================ CodeBuild
   BuildRole:

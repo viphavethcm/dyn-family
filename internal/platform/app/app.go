@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 
@@ -17,6 +18,7 @@ import (
 // Runtime holds what every HTTP service needs.
 type Runtime struct {
 	Log    *slog.Logger
+	AWS    aws.Config
 	Dynamo *dynamodb.Client
 	Config *config.Repository
 	Clock  clock.Clock
@@ -44,6 +46,7 @@ func New(ctx context.Context) *Runtime {
 	loader := config.DynamoLoader{Client: ddb, Table: MustEnv(log, "CONFIG_TABLE_NAME")}
 	return &Runtime{
 		Log:    log,
+		AWS:    awsCfg,
 		Dynamo: ddb,
 		Config: config.NewRepository(loader, clock.System{}, log),
 		Clock:  clock.System{},

@@ -617,6 +617,146 @@ paths:
         '403': { $ref: '#/components/responses/GatewayForbidden' }
         '500': { $ref: '#/components/responses/InternalError' }
 
+  /v1/goals/photos:
+    post:
+      tags: [goals]
+      operationId: newGoalPhoto
+      summary: Xin chỗ tải ảnh ước mơ lên
+      description: |
+        Trả `photoKey` (`dreams/<uuid>.jpg`) và một presigned POST S3 hết hạn sau 5 phút. App gửi multipart form với
+        mọi `fields` rồi file ở trường `file`, KHÔNG gửi header Authorization tới S3. Chỉ nhận JPEG, tối đa 5 MB.
+      x-ticket: BE-13
+      x-uac: [GOAL-1.1]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '201':
+          description: Chỗ tải lên
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GoalPhotoUpload' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /v1/goals:
+    get:
+      tags: [goals]
+      operationId: listGoals
+      summary: Ước mơ của gia đình
+      description: Ước mơ chưa xong trước, tháng dự kiến gần nhất trước; Dashboard hiện cái đầu tiên.
+      x-ticket: BE-13
+      x-uac: [DASH-2.1]
+      responses:
+        '200':
+          description: Danh sách
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Goal' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      tags: [goals]
+      operationId: createGoal
+      summary: Tạo ước mơ
+      description: Tên, số tiền (VND, > 0), tháng dự kiến (không sớm hơn tháng này) và ảnh đã tải lên đều bắt buộc.
+      x-ticket: BE-13
+      x-uac: [GOAL-1.1, GOAL-1.2, GOAL-1.3]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateGoalRequest' }
+      responses:
+        '201':
+          description: Đã tạo
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Goal' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/IdempotencyKeyReused' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /v1/goals/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [goals]
+      operationId: getGoal
+      summary: Chi tiết ước mơ và lịch sử góp
+      description: Lịch sử góp mới nhất trước, chỉ ngày và số tiền, không có người góp (GOAL-2.3).
+      x-ticket: BE-14
+      x-uac: [GOAL-2.2, GOAL-2.3, GOAL-2.4]
+      responses:
+        '200':
+          description: Chi tiết
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Goal' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /v1/goals/{id}/contributions:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [goals]
+      operationId: contribute
+      summary: Góp vào quỹ
+      description: Số tiền > 0. Gửi lại cùng `id` chỉ tính một lần (trả 200). Không lưu ai góp.
+      x-ticket: BE-14
+      x-uac: [GOAL-2.1]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, amount]
+              additionalProperties: false
+              properties:
+                id: { type: string, format: uuid }
+                amount: { type: integer, minimum: 1 }
+      responses:
+        '201':
+          description: Đã góp; trả ước mơ với tổng mới
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Goal' }
+        '200':
+          description: Khoản góp này đã được ghi trước đó
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Goal' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/IdempotencyKeyReused' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
   /v1/quotes:
     get:
       tags: [dashboard]
@@ -1150,6 +1290,64 @@ components:
           type: array
           items: { $ref: '#/components/schemas/ReviewDay' }
 
+    GoalPhotoUpload:
+      type: object
+      required: [photoKey, upload]
+      properties:
+        photoKey: { type: string, example: "dreams/3f1c2b4a-5d6e-4f70-8a9b-0c1d2e3f4a5b.jpg" }
+        upload:
+          type: object
+          required: [url, fields, expiresAt]
+          properties:
+            url: { type: string, format: uri }
+            fields: { type: object, additionalProperties: { type: string } }
+            expiresAt: { type: string, format: date-time }
+    CreateGoalRequest:
+      type: object
+      required: [id, name, amount, targetMonth, photoKey]
+      additionalProperties: false
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 60 }
+        amount: { type: integer, minimum: 1, description: "VND" }
+        targetMonth: { type: string, pattern: '^\d{4}-(0[1-9]|1[0-2])$', description: "YYYY-MM, không sớm hơn tháng này" }
+        photoKey: { type: string, description: "Từ POST /v1/goals/photos, đã tải lên" }
+    Goal:
+      type: object
+      required: [id, name, amount, saved, percent, milestones, targetMonth, monthsLeft, overdue, monthlySuggestion, photoUrl, version, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        amount: { type: integer }
+        saved: { type: integer }
+        percent: { type: integer, minimum: 0, maximum: 100, description: "Tối đa 100 dù góp vượt (GOAL-2.2)" }
+        milestones:
+          type: array
+          items:
+            type: object
+            required: [percent, reached]
+            properties:
+              percent: { type: integer, enum: [25, 50, 75, 100] }
+              reached: { type: boolean }
+        targetMonth: { type: string, example: "2027-03" }
+        monthsLeft: { type: integer, minimum: 0 }
+        overdue: { type: boolean, description: "Quá tháng dự kiến: app hiện \"đã quá hạn\" (GOAL-2.4)" }
+        monthlySuggestion: { type: integer, description: "(amount − saved) / monthsLeft (tối thiểu 1 tháng), làm tròn lên (GOAL-1.3)" }
+        photoUrl: { type: string, format: uri, nullable: true, description: "Presigned GET, hết hạn sau 15 phút" }
+        contributions:
+          type: array
+          description: "Chỉ có ở GET /v1/goals/{id}; mới nhất trước; không có người góp"
+          items:
+            type: object
+            required: [id, amount, date, createdAt]
+            properties:
+              id: { type: string, format: uuid }
+              amount: { type: integer }
+              date: { type: string, format: date }
+              createdAt: { type: string, format: date-time }
+        version: { type: integer }
+        createdAt: { type: string, format: date-time }
+
     Quote:
       type: object
       required: [id, text]
@@ -1218,6 +1416,8 @@ components:
         yearly: { type: boolean }
         remind: { type: boolean }
         daysUntil: { type: integer, description: "Số ngày từ hôm nay (âm nếu đã qua)" }
+        firstDate: { type: string, format: date, description: "Ngày gốc của sự kiện; sửa/xoá áp dụng cả chuỗi (DASH-5.3)" }
+        version: { type: integer, minimum: 1, description: "Phiên bản để PUT /v1/events/{id}" }
     OccurrenceList:
       type: object
       required: [from, to, items]
