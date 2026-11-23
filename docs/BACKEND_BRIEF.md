@@ -29,8 +29,12 @@ Cập nhật theo từng ticket (DoD). Mỗi quyết định ghi: chọn gì, v�
   `release/stg` → build một lần → deploy stg tự động → một nút duyệt `PromoteToProd` → deploy prod bằng đúng gói đã chạy
   trên stg (không build lại). Không có nhánh `release/prod`.
 - Tên: prod giữ tên gọn (`family-hub-user`, `family-hub-ingress-apigw`), stg thêm `-stg`
-  (`family-hub-user-stg`, `family-hub-ingress-apigw-stg`). Bảng luôn có hậu tố (`family-hub-user-prod`,
-  `family-hub-user-stg`); stage API Gateway là `prod`/`stg`.
+  (`family-hub-user-stg`, `family-hub-ingress-apigw-stg`); stage API Gateway là `prod`/`stg`.
+- **Dữ liệu dùng chung stg và prod** (Di chốt 2026-11-23, tới lúc ra mắt): 3 bảng `family-hub-user`,
+  `family-hub-user-personality`, `family-hub-user-family` nằm trong stack riêng `family-hub-data` (`data.yaml`),
+  pipeline deploy trước stg. `family-hub-product-config-<stage>` vẫn riêng (khoá ký/public key khác nhau).
+  Đánh đổi đã chấp nhận: code thử trên stg ghi vào dữ liệu thật. Trước khi ra mắt: `go run ./cmd/admin clear-data`.
+  Khi tách lại: prod giữ tên bảng hiện tại, stg thêm `-stg`.
 - Cách ly stg/prod trong cùng tài khoản: role deploy và permissions boundary của prod **liệt kê đúng 4 tên Lambda/log group**;
   của stg chỉ được `*-stg`. Bảng và role đã tách theo `-<stage>`. Test `TestStgDeployCannotTouchProd`.
   **Chưa tách được:** quyền API Gateway (`/apis/*`) vì ID API do AWS sinh, nên về lý thuyết role deploy stg sửa được API prod
@@ -39,11 +43,11 @@ Cập nhật theo từng ticket (DoD). Mỗi quyết định ghi: chọn gì, v�
 
 ## 2. DynamoDB
 
-4 bảng (đề xuất P-02, Di duyệt; BE-02 ghi "một bảng"). Chung cho mọi bảng: on-demand, mã hoá KMS bằng khoá
+4 bảng (đề xuất P-02, Di duyệt; BE-02 ghi "một bảng"); 3 bảng dữ liệu dùng chung stg/prod, bảng config riêng từng môi trường. Chung cho mọi bảng: on-demand, mã hoá KMS bằng khoá
 AWS quản lý `aws/dynamodb` (miễn phí, Di yêu cầu bỏ khoá tự quản), PITR, deletion protection,
 `DeletionPolicy: Retain`, khoá `pk` (S) + `sk` (S), TTL trên thuộc tính `expiresAt` (epoch giây).
 
-### `family-hub-user-<stage>` (family-hub-user)
+### `family-hub-user` (family-hub-user, dùng chung)
 
 | Item | pk | sk | Ghi chú |
 | --- | --- | --- | --- |
@@ -55,7 +59,7 @@ AWS quản lý `aws/dynamodb` (miễn phí, Di yêu cầu bỏ khoá tự quản
 
 Chi tiết chốt ở BE-03.
 
-### `family-hub-user-personality-<stage>` (family-hub-user-personality)
+### `family-hub-user-personality` (dùng chung)
 
 Partition theo người dùng: mọi item của một người nằm dưới `pk = USER#<userId>`, tạo bằng `store.ForUser(identity)`.
 
@@ -67,7 +71,7 @@ Partition theo người dùng: mọi item của một người nằm dưới `pk
 
 Ghi chú 200 khối có thể vượt 400 KB một item: BE-05 sẽ quyết định chia nội dung (item `NOTE#<id>#PART#<n>`).
 
-### `family-hub-user-family-<stage>` (family-hub-user-family)
+### `family-hub-user-family` (dùng chung)
 
 Partition theo gia đình: `pk = FAMILY#<familyId>` qua `store.ForFamily(identity)`.
 Sự kiện `EVENT#<id>`, ước mơ `GOAL#<id>`, khoản góp `GOAL#<id>#CONTRIB#<ts>#<id>` (không lưu tên người góp, GOAL-2.3).

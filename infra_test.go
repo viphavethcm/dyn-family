@@ -166,7 +166,7 @@ var pipelineWildcards = append([]*regexp.Regexp{
 	regexp.MustCompile(`:log-group:\*$`),
 	regexp.MustCompile(`::/apis/\*$`),
 	regexp.MustCompile(`::/tags/\*$`),
-	regexp.MustCompile(`:stack/family-hub-(prod|stg)/\*$`),
+	regexp.MustCompile(`:stack/family-hub-(prod|stg|data)/\*$`),
 	regexp.MustCompile(`:parameter/family-hub/(prod|stg)/\*$`),
 }, appWildcards...)
 
@@ -251,39 +251,50 @@ func TestS5_OneRolePerFunction(t *testing.T) {
 	}
 }
 
+// sharedTables are used by both stg and prod (Di, 2026-11-23) and live in data.yaml.
+var sharedTables = []string{"family-hub-user", "family-hub-user-personality", "family-hub-user-family"}
+
 // S6: on-demand, KMS at rest, PITR, deletion protection, retained, TTL; prefix family-hub-.
 func TestS6_Tables(t *testing.T) {
-	tables := resources(loadYAML(t, "template.yaml"), "AWS::DynamoDB::Table")
-	want := map[string]bool{
-		"family-hub-user-${Stage}": true, "family-hub-user-personality-${Stage}": true,
-		"family-hub-user-family-${Stage}": true, "family-hub-product-config-${Stage}": false, // value = needs TTL
+	type spec struct {
+		file    string
+		needTTL bool
 	}
-	if len(tables) != len(want) {
-		t.Fatalf("expected %d tables, got %d", len(want), len(tables))
+	want := map[string]spec{"family-hub-product-config-${Stage}": {"template.yaml", false}}
+	for _, name := range sharedTables {
+		want[name] = spec{"data.yaml", true}
 	}
-	for name, tb := range tables {
-		p := props(tb)
-		tableName := str(p["TableName"])
-		needsTTL, known := want[tableName]
-		if !known {
-			t.Errorf("%s: unexpected table name %q", name, tableName)
+	found := 0
+	for _, file := range []string{"template.yaml", "data.yaml"} {
+		for name, tb := range resources(loadYAML(t, file), "AWS::DynamoDB::Table") {
+			found++
+			p := props(tb)
+			tableName := str(p["TableName"])
+			sp, known := want[tableName]
+			if !known || sp.file != file {
+				t.Errorf("%s/%s: unexpected table %q", file, name, tableName)
+				continue
+			}
+			if p["BillingMode"] != "PAY_PER_REQUEST" {
+				t.Errorf("%s: not on-demand", name)
+			}
+			if sse := p["SSESpecification"].(doc); sse["SSEEnabled"] != true || sse["SSEType"] != "KMS" {
+				t.Errorf("%s: SSE KMS missing", name)
+			}
+			if p["PointInTimeRecoverySpecification"].(doc)["PointInTimeRecoveryEnabled"] != true {
+				t.Errorf("%s: PITR missing", name)
+			}
+			if p["DeletionProtectionEnabled"] != true || tb["DeletionPolicy"] != "Retain" || tb["UpdateReplacePolicy"] != "Retain" {
+				t.Errorf("%s: deletion protection/retain missing", name)
+			}
+			ttl, hasTTL := p["TimeToLiveSpecification"].(doc)
+			if sp.needTTL && (!hasTTL || ttl["AttributeName"] != store.AttrExpiresAt || ttl["Enabled"] != true) {
+				t.Errorf("%s: TTL on %s missing", name, store.AttrExpiresAt)
+			}
 		}
-		if p["BillingMode"] != "PAY_PER_REQUEST" {
-			t.Errorf("%s: not on-demand", name)
-		}
-		if sse := p["SSESpecification"].(doc); sse["SSEEnabled"] != true || sse["SSEType"] != "KMS" {
-			t.Errorf("%s: SSE KMS missing", name)
-		}
-		if p["PointInTimeRecoverySpecification"].(doc)["PointInTimeRecoveryEnabled"] != true {
-			t.Errorf("%s: PITR missing", name)
-		}
-		if p["DeletionProtectionEnabled"] != true || tb["DeletionPolicy"] != "Retain" || tb["UpdateReplacePolicy"] != "Retain" {
-			t.Errorf("%s: deletion protection/retain missing", name)
-		}
-		ttl, hasTTL := p["TimeToLiveSpecification"].(doc)
-		if needsTTL && (!hasTTL || ttl["AttributeName"] != store.AttrExpiresAt || ttl["Enabled"] != true) {
-			t.Errorf("%s: TTL on %s missing", name, store.AttrExpiresAt)
-		}
+	}
+	if found != len(want) {
+		t.Fatalf("expected %d tables, found %d", len(want), found)
 	}
 }
 
@@ -317,8 +328,8 @@ func TestS1_EnvironmentHasNoSecrets(t *testing.T) {
 			if !allowed[k] || logx.IsSensitiveKey(k) {
 				t.Errorf("%s: env %s not allowed", name, k)
 			}
-			if _, isRef := v.(doc); !isRef {
-				t.Errorf("%s: env %s must be a Ref, not a literal", name, k)
+			if _, isRef := v.(doc); !isRef && !(k == "TABLE_NAME" && contains(sharedTables, v.(string))) {
+				t.Errorf("%s: env %s must be a Ref or a shared table name, got %v", name, k, v)
 			}
 		}
 	}
@@ -328,7 +339,7 @@ func TestS1_EnvironmentHasNoSecrets(t *testing.T) {
 func TestS4_NoHardcodedAccountRegionOrKeys(t *testing.T) {
 	account := regexp.MustCompile(`\b\d{12}\b`)
 	region := regexp.MustCompile(`\b(ap|us|eu|sa|ca|me|af|il|mx)-(north|south|east|west|central|southeast|northeast)-\d\b`)
-	for _, file := range []string{"template.yaml", "pipeline.yaml", "buildspec.yml"} {
+	for _, file := range []string{"template.yaml", "data.yaml", "pipeline.yaml", "buildspec.yml"} {
 		raw, _ := os.ReadFile(file)
 		text := string(raw)
 		if account.MatchString(text) {
@@ -400,6 +411,9 @@ func TestStgDeployCannotTouchProd(t *testing.T) {
 					!strings.Contains(arn, ":table/") && !strings.Contains(arn, ":role/") {
 					continue
 				}
+				if isSharedTable(arn) {
+					continue // shared by design until launch
+				}
 				switch stage {
 				case "Stg":
 					if !strings.Contains(arn, "-stg") {
@@ -416,6 +430,24 @@ func TestStgDeployCannotTouchProd(t *testing.T) {
 			}
 		}
 	}
+}
+
+func isSharedTable(arn string) bool {
+	for _, name := range sharedTables {
+		if strings.HasSuffix(arn, ":table/"+name) || strings.HasSuffix(arn, ":table/"+name+"/index/gsi1") {
+			return true
+		}
+	}
+	return false
+}
+
+func contains(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
 }
 
 // One button: stg deploys automatically, prod waits for a single manual approval
@@ -450,7 +482,7 @@ func TestPipelinePromotesSamePackageWithOneApproval(t *testing.T) {
 			}
 		}
 	}
-	if strings.Join(order, ",") != "Source,Build,DeployStg,PromoteToProd" || approvals != 1 {
+	if strings.Join(order, ",") != "Source,Build,DeployData,DeployStg,PromoteToProd" || approvals != 1 {
 		t.Fatalf("stages %v, approvals %d", order, approvals)
 	}
 }

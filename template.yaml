@@ -59,80 +59,11 @@ Resources:
               ReauthorizeEvery: 300
 
   # ---------------------------------------------------------------- DynamoDB
+  # Data tables are shared by stg and prod and live in data.yaml (stack family-hub-data).
   # Keys and access patterns: docs/BACKEND_BRIEF.md. On-demand, KMS (AWS managed key
   # aws/dynamodb), PITR, deletion protection, retained on stack delete (S6).
-  UserTable:
-    Type: AWS::DynamoDB::Table
-    DeletionPolicy: Retain
-    UpdateReplacePolicy: Retain
-    Properties:
-      TableName:
-        Fn::Sub: family-hub-user-${Stage}
-      BillingMode: PAY_PER_REQUEST
-      AttributeDefinitions:
-        - { AttributeName: pk, AttributeType: S }
-        - { AttributeName: sk, AttributeType: S }
-      KeySchema:
-        - { AttributeName: pk, KeyType: HASH }
-        - { AttributeName: sk, KeyType: RANGE }
-      SSESpecification: { SSEEnabled: true, SSEType: KMS }
-      PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
-      DeletionProtectionEnabled: true
-      TimeToLiveSpecification: { AttributeName: expiresAt, Enabled: true }
 
-  UserPersonalityTable:
-    Type: AWS::DynamoDB::Table
-    DeletionPolicy: Retain
-    UpdateReplacePolicy: Retain
-    Properties:
-      TableName:
-        Fn::Sub: family-hub-user-personality-${Stage}
-      BillingMode: PAY_PER_REQUEST
-      AttributeDefinitions:
-        - { AttributeName: pk, AttributeType: S }
-        - { AttributeName: sk, AttributeType: S }
-        - { AttributeName: gsi1pk, AttributeType: S }
-        - { AttributeName: gsi1sk, AttributeType: S }
-      KeySchema:
-        - { AttributeName: pk, KeyType: HASH }
-        - { AttributeName: sk, KeyType: RANGE }
-      GlobalSecondaryIndexes:
-        - IndexName: gsi1
-          KeySchema:
-            - { AttributeName: gsi1pk, KeyType: HASH }
-            - { AttributeName: gsi1sk, KeyType: RANGE }
-          Projection: { ProjectionType: ALL }
-      SSESpecification: { SSEEnabled: true, SSEType: KMS }
-      PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
-      DeletionProtectionEnabled: true
-      TimeToLiveSpecification: { AttributeName: expiresAt, Enabled: true }
 
-  UserFamilyTable:
-    Type: AWS::DynamoDB::Table
-    DeletionPolicy: Retain
-    UpdateReplacePolicy: Retain
-    Properties:
-      TableName:
-        Fn::Sub: family-hub-user-family-${Stage}
-      BillingMode: PAY_PER_REQUEST
-      AttributeDefinitions:
-        - { AttributeName: pk, AttributeType: S }
-        - { AttributeName: sk, AttributeType: S }
-        - { AttributeName: gsi1pk, AttributeType: S }
-        - { AttributeName: gsi1sk, AttributeType: S }
-      KeySchema:
-        - { AttributeName: pk, KeyType: HASH }
-        - { AttributeName: sk, KeyType: RANGE }
-      GlobalSecondaryIndexes:
-        - IndexName: gsi1
-          KeySchema:
-            - { AttributeName: gsi1pk, KeyType: HASH }
-            - { AttributeName: gsi1sk, KeyType: RANGE }
-          Projection: { ProjectionType: ALL }
-      SSESpecification: { SSEEnabled: true, SSEType: KMS }
-      PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
-      DeletionProtectionEnabled: true
-      TimeToLiveSpecification: { AttributeName: expiresAt, Enabled: true }
 
   # Created EMPTY. Di writes the values (docs/CONFIG_REQUESTS.md). No TTL: config never expires.
   ProductConfigTable:
@@ -210,7 +141,7 @@ Resources:
                 Effect: Allow
                 Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem]
                 Resource:
-                  Fn::GetAtt: [UserTable, Arn]
+                  Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-user
               # The only secret in the system (S3): read-only, exactly one parameter.
               # Encrypted with the AWS managed key aws/ssm, so no kms permission is needed.
               - Sid: ReadSigningKey
@@ -271,7 +202,7 @@ Resources:
                 Effect: Allow
                 Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:DeleteItem, dynamodb:Query]
                 Resource:
-                  Fn::GetAtt: [UserPersonalityTable, Arn]
+                  Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-user-personality
               - Sid: ReadProductConfig
                 Effect: Allow
                 Action: [dynamodb:Query]
@@ -303,7 +234,7 @@ Resources:
                 Effect: Allow
                 Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:DeleteItem, dynamodb:Query]
                 Resource:
-                  Fn::GetAtt: [UserFamilyTable, Arn]
+                  Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-user-family
               - Sid: ReadProductConfig
                 Effect: Allow
                 Action: [dynamodb:Query]
@@ -329,8 +260,7 @@ Resources:
             Ref: Stage
           LOG_LEVEL:
             Ref: LogLevel
-          TABLE_NAME:
-            Ref: UserTable
+          TABLE_NAME: family-hub-user # shared with the other stage (data.yaml)
           CONFIG_TABLE_NAME:
             Ref: ProductConfigTable
       Events:
@@ -389,8 +319,7 @@ Resources:
             Ref: Stage
           LOG_LEVEL:
             Ref: LogLevel
-          TABLE_NAME:
-            Ref: UserPersonalityTable
+          TABLE_NAME: family-hub-user-personality # shared with the other stage (data.yaml)
           CONFIG_TABLE_NAME:
             Ref: ProductConfigTable
       Events:
@@ -446,8 +375,7 @@ Resources:
             Ref: Stage
           LOG_LEVEL:
             Ref: LogLevel
-          TABLE_NAME:
-            Ref: UserFamilyTable
+          TABLE_NAME: family-hub-user-family # shared with the other stage (data.yaml)
           CONFIG_TABLE_NAME:
             Ref: ProductConfigTable
 

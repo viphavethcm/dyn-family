@@ -4,11 +4,25 @@ Tài khoản `family-hub` (864589134711), region `ap-southeast-1`. Đăng nhập
 (`aws sso login --profile familyhub`), không dùng access key dài hạn, không dùng root.
 
 ```
-push release/stg → CodeBuild (test, quét lỗ hổng + secret, đóng gói MỘT lần) → deploy family-hub-stg (tự động)
+push release/stg → CodeBuild (test, quét lỗ hổng + secret, đóng gói MỘT lần) → bảng dùng chung → deploy family-hub-stg (tự động)
                  → tạo change set prod → [PromoteToProd: Di bấm Approve] → deploy family-hub-prod (đúng gói đã chạy trên stg)
 ```
 
-stg và prod chung một tài khoản. Tên prod gọn (`family-hub-user`), tên stg có `-stg`; bảng `family-hub-*-prod` / `-stg`.
+stg và prod chung một tài khoản. Tên Lambda/API: prod gọn (`family-hub-user`), stg có `-stg`.
+**Dữ liệu dùng chung** stg và prod (stack `family-hub-data`: `family-hub-user`, `-user-personality`, `-user-family`);
+chỉ `family-hub-product-config-stg` / `-prod` là riêng. Xoá sạch dữ liệu trước khi ra mắt:
+`AWS_PROFILE=familyhub AWS_REGION=ap-southeast-1 go run ./cmd/admin clear-data` (gõ xác nhận trên terminal).
+
+## Tài khoản đầu tiên (không có đăng ký công khai)
+
+Chạy trong Terminal của Di (mật khẩu nhập ẩn, không qua chat). Dữ liệu dùng chung nên tạo một lần là dùng được ở cả stg và prod:
+
+```sh
+AWS_PROFILE=familyhub AWS_REGION=ap-southeast-1 go run ./cmd/admin create-family \
+  -stage stg -phone <SĐT> -name "Di" -family "Nhà Di"
+```
+
+Khoá ký từng môi trường (chỉ làm một lần, giá trị không hiện): `go run ./cmd/admin keygen -stage stg` / `-stage prod`.
 
 ## 0. Chuẩn bị máy (một lần)
 

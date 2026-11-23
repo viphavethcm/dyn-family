@@ -3,6 +3,7 @@
 //
 //	AWS_PROFILE=familyhub go run ./cmd/admin keygen -stage stg
 //	AWS_PROFILE=familyhub go run ./cmd/admin create-family -stage stg -phone 0912345678 -name Di -family "Nhà Di"
+//	AWS_PROFILE=familyhub go run ./cmd/admin clear-data
 //
 // Secrets are never printed: the signing key goes straight to SSM SecureString,
 // and passwords are typed on a hidden terminal prompt.
@@ -51,6 +52,8 @@ func main() {
 		err = keygen(ctx, os.Args[2:])
 	case "create-family":
 		err = createFamily(ctx, os.Args[2:])
+	case "clear-data":
+		err = clearData(ctx)
 	default:
 		usage()
 	}
@@ -61,7 +64,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: admin keygen -stage <stg|prod> [-rotate]\n       admin create-family -stage <stg|prod> -phone <phone> -name <display name> -family <family name>")
+	fmt.Fprintln(os.Stderr, "usage: admin keygen -stage <stg|prod> [-rotate]\n       admin create-family -stage <stg|prod> -phone <phone> -name <display name> -family <family name>\n       admin clear-data")
 	os.Exit(2)
 }
 
@@ -73,7 +76,11 @@ func validStage(s string) error {
 }
 
 func configTable(stage string) string { return "family-hub-product-config-" + stage }
-func userTable(stage string) string   { return "family-hub-user-" + stage }
+
+// Data tables are shared by stg and prod until launch (data.yaml).
+var sharedTables = []string{"family-hub-user", "family-hub-user-personality", "family-hub-user-family"}
+
+func userTable() string { return sharedTables[0] }
 
 // keygen creates the Ed25519 signing key in SSM and publishes its public key.
 func keygen(ctx context.Context, args []string) error {
@@ -204,7 +211,7 @@ func createFamily(ctx context.Context, args []string) error {
 		}
 		item["pk"] = &types.AttributeValueMemberS{Value: pk}
 		item["sk"] = &types.AttributeValueMemberS{Value: sk}
-		p := &types.Put{TableName: aws.String(userTable(*stage)), Item: item}
+		p := &types.Put{TableName: aws.String(userTable()), Item: item}
 		if mustBeNew {
 			p.ConditionExpression = aws.String("attribute_not_exists(pk)")
 		}
@@ -233,7 +240,7 @@ func createFamily(ctx context.Context, args []string) error {
 		}
 		return err
 	}
-	fmt.Printf("created family %s and admin user %s in %s\n", familyID, userID, userTable(*stage))
+	fmt.Printf("created family %s and admin user %s in %s\n", familyID, userID, userTable())
 	return nil
 }
 
@@ -261,4 +268,61 @@ func readPassword() (string, error) {
 		return "", fmt.Errorf("password must be %d-%d characters", user.MinPasswordLength, user.MaxPasswordLength)
 	}
 	return string(first), nil
+}
+
+const clearConfirmation = "XOA HET DU LIEU"
+
+// clearData deletes every item of the shared data tables (accounts, sessions,
+// notes, cards, events...). Tables, config and keys stay. Asked for by Di
+// before launch; it cannot be undone except through PITR.
+func clearData(ctx context.Context) error {
+	fd := int(os.Stdin.Fd())
+	if !term.IsTerminal(fd) {
+		return errors.New("run this in a terminal: it asks for a typed confirmation")
+	}
+	fmt.Fprintf(os.Stderr, "Xoá TOÀN BỘ dữ liệu trong %v (dùng chung stg và prod).\nGõ \"%s\" để tiếp tục: ", sharedTables, clearConfirmation)
+	var line []byte
+	buf := make([]byte, 1)
+	for {
+		n, err := os.Stdin.Read(buf)
+		if n == 0 || err != nil || buf[0] == '\n' {
+			break
+		}
+		line = append(line, buf[0])
+	}
+	if string(line) != clearConfirmation {
+		return errors.New("cancelled")
+	}
+	cfg, err := awsconfig.LoadDefaultConfig(ctx)
+	if err != nil {
+		return err
+	}
+	ddb := dynamodb.NewFromConfig(cfg)
+	for _, table := range sharedTables {
+		deleted := 0
+		p := dynamodb.NewScanPaginator(ddb, &dynamodb.ScanInput{TableName: aws.String(table), ProjectionExpression: aws.String("pk, sk")})
+		for p.HasMorePages() {
+			page, err := p.NextPage(ctx)
+			if err != nil {
+				return err
+			}
+			for i := 0; i < len(page.Items); i += 25 {
+				batch := page.Items[i:min(i+25, len(page.Items))]
+				var reqs []types.WriteRequest
+				for _, key := range batch {
+					reqs = append(reqs, types.WriteRequest{DeleteRequest: &types.DeleteRequest{Key: key}})
+				}
+				for len(reqs) > 0 {
+					out, err := ddb.BatchWriteItem(ctx, &dynamodb.BatchWriteItemInput{RequestItems: map[string][]types.WriteRequest{table: reqs}})
+					if err != nil {
+						return err
+					}
+					reqs = out.UnprocessedItems[table]
+				}
+				deleted += len(batch)
+			}
+		}
+		fmt.Printf("%s: deleted %d items\n", table, deleted)
+	}
+	return nil
 }

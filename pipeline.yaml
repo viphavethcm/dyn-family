@@ -1,7 +1,7 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
   family-hub delivery pipeline (one pipeline, two stages in one AWS account):
-  push release/stg -> CodeBuild (test + sam package, once) -> deploy family-hub-stg ->
+  push release/stg -> CodeBuild (test + sam package, once) -> shared tables (family-hub-data) -> deploy family-hub-stg ->
   prod change set -> ONE manual approval "PromoteToProd" -> deploy family-hub-prod with the
   exact package tested on stg. Deployed once (docs/DEPLOY.md). No long-lived credentials (S4).
   Long-form intrinsics (Ref / Fn::Sub) so tests can parse this file as plain YAML.
@@ -91,8 +91,12 @@ Resources:
               - dynamodb:BatchWriteItem
               - dynamodb:ConditionCheckItem
             Resource:
-              - Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-*-stg
-              - Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-*-stg/index/gsi1
+              - Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-user
+              - Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-user-personality
+              - Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-user-family
+              - Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-user-personality/index/gsi1
+              - Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-user-family/index/gsi1
+              - Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-product-config-stg
           - Sid: StageParameters
             Effect: Allow
             Action: [ssm:GetParameter]
@@ -195,7 +199,7 @@ Resources:
                   - dynamodb:DescribeKinesisStreamingDestination
                   - dynamodb:DescribeContributorInsights
                 Resource:
-                  Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-*-stg
+                  Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-product-config-stg
               - Sid: LogGroups
                 Effect: Allow
                 Action:
@@ -253,8 +257,12 @@ Resources:
               - dynamodb:BatchWriteItem
               - dynamodb:ConditionCheckItem
             Resource:
-              - Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-*-prod
-              - Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-*-prod/index/gsi1
+              - Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-user
+              - Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-user-personality
+              - Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-user-family
+              - Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-user-personality/index/gsi1
+              - Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-user-family/index/gsi1
+              - Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-product-config-prod
           - Sid: StageParameters
             Effect: Allow
             Action: [ssm:GetParameter]
@@ -360,7 +368,7 @@ Resources:
                   - dynamodb:DescribeKinesisStreamingDestination
                   - dynamodb:DescribeContributorInsights
                 Resource:
-                  Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-*-prod
+                  Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-product-config-prod
               - Sid: LogGroups
                 Effect: Allow
                 Action:
@@ -394,6 +402,43 @@ Resources:
                   - Fn::Sub: arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis
                   - Fn::Sub: arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis/*
                   - Fn::Sub: arn:${AWS::Partition}:apigateway:${AWS::Region}::/tags/*
+
+  # ================================================================ shared data
+  # Deploys stack family-hub-data (data.yaml): only the three shared tables, never DeleteTable.
+  DataCloudFormationRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: family-hub-data-cloudformation-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: cloudformation.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: deploy-family-hub-data
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: SharedTables
+                Effect: Allow
+                Action:
+                  - dynamodb:CreateTable
+                  - dynamodb:DescribeTable
+                  - dynamodb:UpdateTable
+                  - dynamodb:DescribeTimeToLive
+                  - dynamodb:UpdateTimeToLive
+                  - dynamodb:DescribeContinuousBackups
+                  - dynamodb:UpdateContinuousBackups
+                  - dynamodb:TagResource
+                  - dynamodb:UntagResource
+                  - dynamodb:ListTagsOfResource
+                  - dynamodb:DescribeKinesisStreamingDestination
+                  - dynamodb:DescribeContributorInsights
+                Resource:
+                  - Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-user
+                  - Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-user-personality
+                  - Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-user-family
 
   # ================================================================ CodeBuild
   BuildRole:
@@ -508,6 +553,7 @@ Resources:
                 Resource:
                   - Fn::Sub: arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/family-hub-stg/*
                   - Fn::Sub: arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/family-hub-prod/*
+                  - Fn::Sub: arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/family-hub-data/*
               - Sid: SamTransform
                 Effect: Allow
                 Action: [cloudformation:CreateChangeSet]
@@ -519,6 +565,7 @@ Resources:
                 Resource:
                   - Fn::GetAtt: [StgCloudFormationRole, Arn]
                   - Fn::GetAtt: [ProdCloudFormationRole, Arn]
+                  - Fn::GetAtt: [DataCloudFormationRole, Arn]
                 Condition:
                   StringEquals: { iam:PassedToService: cloudformation.amazonaws.com }
 
@@ -552,6 +599,27 @@ Resources:
                 ProjectName: { Ref: BuildProject }
               InputArtifacts: [{ Name: Source }]
               OutputArtifacts: [{ Name: Packaged }]
+        # Shared tables first: stg and prod both use them.
+        - Name: DeployData
+          Actions:
+            - Name: CreateChangeSetData
+              RunOrder: 1
+              ActionTypeId: { Category: Deploy, Owner: AWS, Provider: CloudFormation, Version: "1" }
+              InputArtifacts: [{ Name: Packaged }]
+              Configuration:
+                ActionMode: CHANGE_SET_REPLACE
+                StackName: family-hub-data
+                ChangeSetName: family-hub-data-changeset
+                TemplatePath: Packaged::data.yaml
+                RoleArn:
+                  Fn::GetAtt: [DataCloudFormationRole, Arn]
+            - Name: ExecuteData
+              RunOrder: 2
+              ActionTypeId: { Category: Deploy, Owner: AWS, Provider: CloudFormation, Version: "1" }
+              Configuration:
+                ActionMode: CHANGE_SET_EXECUTE
+                StackName: family-hub-data
+                ChangeSetName: family-hub-data-changeset
         - Name: DeployStg
           Actions:
             - Name: CreateChangeSetStg
