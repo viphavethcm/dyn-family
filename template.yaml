@@ -30,7 +30,8 @@ Globals:
     Architectures: [arm64]
     Handler: bootstrap
     CodeUri: .
-    MemorySize: 256
+    MemorySize: 256 # enough for every function, incl. argon2id login (19 MiB); Di, 2026-11-23
+    # /tmp stays at the 512 MB minimum, which is free (the code never writes to it).
     Timeout: 10
 
 Resources:
@@ -248,7 +249,6 @@ Resources:
     Properties:
       FunctionName:
         Fn::If: [IsProd, family-hub-user, family-hub-user-stg]
-      MemorySize: 1024 # argon2id gets more CPU with more memory (login < 1 s)
       Role:
         Fn::GetAtt: [UserRole, Arn]
       LoggingConfig:

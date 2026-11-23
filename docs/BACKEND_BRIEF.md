@@ -141,7 +141,7 @@ Role CloudFormation **không có** `dynamodb:DeleteTable`: pipeline không xoá 
   Sai lần thứ 5 liên tiếp trả `AUTH_LOCKED` 15 phút; đúng mật khẩu thì xoá bộ đếm.
 - **Không có đăng ký công khai (AUTH-1.7).** Tài khoản đầu tiên: `go run ./cmd/admin create-family` trên máy Di
   (mật khẩu nhập ẩn). SĐT nằm trong khoá DynamoDB `PHONE#...` (đã mã hoá at rest) để tra cứu khi đăng nhập.
-- `family-hub-user` chạy 1024 MB để argon2id nhanh (CPU Lambda tỉ lệ với bộ nhớ).
+- Mọi Lambda chạy 256 MB (Di chốt 2026-11-23 để tiết kiệm), kể cả `family-hub-user`: argon2id 19 MiB vừa đủ, đăng nhập chậm hơn 1024 MB một chút. `/tmp` giữ mức tối thiểu 512 MB (miễn phí).
 
 ## 4. Triển khai
 
