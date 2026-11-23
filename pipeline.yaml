@@ -228,7 +228,7 @@ Resources:
                   Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:*
               - Sid: HttpApi
                 Effect: Allow
-                Action: [apigateway:GET, apigateway:POST, apigateway:PUT, apigateway:PATCH, apigateway:DELETE, apigateway:TagResource]
+                Action: [apigateway:GET, apigateway:POST, apigateway:PUT, apigateway:PATCH, apigateway:DELETE]
                 Resource:
                   - Fn::Sub: arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis
                   - Fn::Sub: arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis/*
