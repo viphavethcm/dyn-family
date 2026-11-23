@@ -25,8 +25,9 @@ Cập nhật theo từng ticket (DoD). Mỗi quyết định ghi: chọn gì, v�
 - Route khai báo ở hai nơi: Gin (`:id`) và `template.yaml` (`{id}`). Test `TestRoutesMatchCodeTemplateAndOpenAPI`
   bắt buộc code, gateway và OpenAPI có cùng danh sách route.
 - Region `ap-southeast-1` (Di xác nhận), truyền lúc deploy, không có trong template.
-- **stg và prod dùng chung tài khoản 864589134711** (Di chốt 2026-11-23), tách theo nhánh: `release/stg` deploy stg
-  (tự động, không duyệt), `release/prod` deploy prod (có bước duyệt change set). Mỗi môi trường một stack pipeline.
+- **stg và prod dùng chung tài khoản 864589134711** (Di chốt 2026-11-23). **Một pipeline `family-hub`:** push
+  `release/stg` → build một lần → deploy stg tự động → một nút duyệt `PromoteToProd` → deploy prod bằng đúng gói đã chạy
+  trên stg (không build lại). Không có nhánh `release/prod`.
 - Tên: prod giữ tên gọn (`family-hub-user`, `family-hub-ingress-apigw`), stg thêm `-stg`
   (`family-hub-user-stg`, `family-hub-ingress-apigw-stg`). Bảng luôn có hậu tố (`family-hub-user-prod`,
   `family-hub-user-stg`); stage API Gateway là `prod`/`stg`.
@@ -127,8 +128,8 @@ Role CloudFormation **không có** `dynamodb:DeleteTable`: pipeline không xoá 
 
 ## 4. Triển khai
 
-- `pipeline.yaml`: Di deploy tay một lần. Push vào `release/prod` thì chạy: CodeBuild (`make ci` → `sam validate --lint` →
-  `sam build` → `sam package`) → tạo change set → **Di duyệt** → thực thi.
+- `pipeline.yaml`: deploy một lần. Push vào `release/stg` thì chạy: CodeBuild (`make ci` → `sam validate --lint` →
+  `sam build` → `sam package`) → deploy stg → change set prod → **Di duyệt (PromoteToProd)** → deploy prod.
 - CodeBuild arm64 (`amazonlinux-aarch64-standard:3.0`), Go tải theo `go.mod` (GOTOOLCHAIN=auto).
 - Artifact S3: chỉ để chứa artifact pipeline, mã hoá, chặn public, bắt buộc TLS, xoá sau 30 ngày.
   Không phải bucket ảnh của BE-13 (vẫn chờ Di duyệt S3).

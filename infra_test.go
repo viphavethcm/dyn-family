@@ -160,7 +160,7 @@ var pipelineWildcards = append([]*regexp.Regexp{
 	regexp.MustCompile(`:log-group:/aws/lambda/family-hub-[a-z-]+:\*$`),
 	regexp.MustCompile(`:log-group:/aws/lambda/family-hub-\*-stg$`),
 	regexp.MustCompile(`:function:family-hub-\*-stg$`),
-	regexp.MustCompile(`^\$\{ArtifactBucket\.Arn\}/family-hub-(prod|stg)/\*$`),
+	regexp.MustCompile(`^\$\{ArtifactBucket\.Arn\}/family-hub/\*$`),
 	regexp.MustCompile(`:role/family-hub-\*-(prod|stg)-role$`),
 	regexp.MustCompile(`:table/family-hub-\*-(prod|stg)(/index/gsi1)?$`),
 	regexp.MustCompile(`:log-group:\*$`),
@@ -379,37 +379,78 @@ func TestNamingPerStage(t *testing.T) {
 	}
 }
 
-// A stg deploy (same AWS account) must never be able to modify prod functions or log groups,
-// and prod lists its functions exactly.
+// A stg deploy (same AWS account) must never be able to modify prod functions or
+// log groups, and prod lists its functions exactly.
 func TestStgDeployCannotTouchProd(t *testing.T) {
-	for _, stage := range stages {
-		d := loadStage(t, "pipeline.yaml", stage)
+	res := loadYAML(t, "pipeline.yaml")["Resources"].(doc)
+	for _, stage := range []string{"Stg", "Prod"} {
 		var sts []doc
-		for _, name := range []string{"CloudFormationRole", "AppPermissionsBoundary"} {
-			one := doc{"Resources": doc{name: d["Resources"].(doc)[name]}}
-			sts = append(sts, statements(one)...)
+		for _, name := range []string{stage + "CloudFormationRole", stage + "AppPermissionsBoundary"} {
+			r, ok := res[name]
+			if !ok {
+				t.Fatalf("missing %s", name)
+			}
+			sts = append(sts, statements(doc{"Resources": doc{name: r}})...)
 		}
 		for _, s := range sts {
 			for _, r := range list(s["Resource"]) {
-				res := str(r)
-				if !strings.Contains(res, ":function:") && !strings.Contains(res, ":log-group:/aws/lambda/") {
+				arn := str(r)
+				if !strings.Contains(arn, ":function:") && !strings.Contains(arn, ":log-group:/aws/lambda/") &&
+					!strings.Contains(arn, ":table/") && !strings.Contains(arn, ":role/") {
 					continue
 				}
 				switch stage {
-				case "stg":
-					if !strings.Contains(res, "-stg") {
-						t.Errorf("stg role reaches non-stg resource %q", res)
+				case "Stg":
+					if !strings.Contains(arn, "-stg") {
+						t.Errorf("stg reaches non-stg resource %q", arn)
 					}
-				case "prod":
-					if strings.Contains(res, ":function:") && strings.Contains(res, "*") {
-						t.Errorf("prod must list functions exactly, got %q", res)
+				case "Prod":
+					if strings.Contains(arn, "-stg") || strings.Contains(arn, "family-hub-*:") || strings.HasSuffix(arn, "family-hub-*") {
+						t.Errorf("prod wildcard could include stg: %q", arn)
 					}
-					if strings.Contains(res, "family-hub-*") {
-						t.Errorf("prod wildcard would include stg: %q", res)
+					if strings.Contains(arn, ":function:") && strings.Contains(arn, "*") {
+						t.Errorf("prod must list functions exactly, got %q", arn)
 					}
 				}
 			}
 		}
+	}
+}
+
+// One button: stg deploys automatically, prod waits for a single manual approval
+// and reuses the package built (and tested) for stg.
+func TestPipelinePromotesSamePackageWithOneApproval(t *testing.T) {
+	p := props(resources(loadYAML(t, "pipeline.yaml"), "AWS::CodePipeline::Pipeline")["Pipeline"])
+	var order []string
+	approvals := 0
+	for _, st := range p["Stages"].([]any) {
+		stage := st.(doc)
+		order = append(order, stage["Name"].(string))
+		for _, a := range stage["Actions"].([]any) {
+			act := a.(doc)
+			typ := act["ActionTypeId"].(doc)
+			switch typ["Category"] {
+			case "Approval":
+				approvals++
+				if stage["Name"] != "PromoteToProd" {
+					t.Errorf("approval only allowed before prod, found in %v", stage["Name"])
+				}
+			case "Build":
+				if stage["Name"] != "Build" {
+					t.Errorf("package must be built once, found build in %v", stage["Name"])
+				}
+			case "Deploy":
+				cfg := act["Configuration"].(doc)
+				if cfg["ActionMode"] == "CHANGE_SET_REPLACE" {
+					if in := act["InputArtifacts"].([]any)[0].(doc)["Name"]; in != "Packaged" {
+						t.Errorf("%s deploys %v instead of the tested package", act["Name"], in)
+					}
+				}
+			}
+		}
+	}
+	if strings.Join(order, ",") != "Source,Build,DeployStg,PromoteToProd" || approvals != 1 {
+		t.Fatalf("stages %v, approvals %d", order, approvals)
 	}
 }
 

@@ -1,42 +1,20 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
-  family-hub delivery pipeline: CodeCommit (release branch) -> CodeBuild (test + sam package)
-  -> CloudFormation change set -> manual approval -> execute. Deployed ONCE by Di with an SSO
-  admin profile (docs/DEPLOY.md). No long-lived credentials anywhere (S4).
+  family-hub delivery pipeline (one pipeline, two stages in one AWS account):
+  push release/stg -> CodeBuild (test + sam package, once) -> deploy family-hub-stg ->
+  prod change set -> ONE manual approval "PromoteToProd" -> deploy family-hub-prod with the
+  exact package tested on stg. Deployed once (docs/DEPLOY.md). No long-lived credentials (S4).
   Long-form intrinsics (Ref / Fn::Sub) so tests can parse this file as plain YAML.
 
 Parameters:
-  Stage:
-    Type: String
-    AllowedValues: [prod, stg]
-    Default: prod
   RepositoryName:
     Type: String
     Default: family-hub
-    Description: Existing CodeCommit repository (created by Di, see docs/DEPLOY.md).
+    Description: Existing CodeCommit repository.
   BranchName:
     Type: String
-    Default: release/prod
-    Description: Release branch that triggers this pipeline.
-  RequireManualApproval:
-    Type: String
-    AllowedValues: ["true", "false"]
-    Default: "true"
-  NotificationEmail:
-    Type: String
-    Default: ""
-    Description: Optional. Receives approval requests and pipeline failures. Not stored in the repo.
-
-Conditions:
-  HasEmail:
-    Fn::Not:
-      - Fn::Equals: [{ Ref: NotificationEmail }, ""]
-  NeedsApproval:
-    Fn::Equals: [{ Ref: RequireManualApproval }, "true"]
-  # prod and stg share one AWS account: prod names are listed exactly, stg is confined to "*-stg",
-  # so a stg deploy can never touch a prod function or log group.
-  IsProd:
-    Fn::Equals: [{ Ref: Stage }, prod]
+    Default: release/stg
+    Description: Push to this branch deploys stg, then waits for promotion to prod.
 
 Resources:
   # ---------------------------------------------------------------- Artifacts
@@ -84,18 +62,15 @@ Resources:
   BuildLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
-      LogGroupName:
-        Fn::Sub: /aws/codebuild/family-hub-${Stage}
+      LogGroupName: /aws/codebuild/family-hub
       RetentionInDays: 30
 
-  # ---------------------------------------------------------------- Permissions boundary
-  # Caps every role the application stack creates, so the CloudFormation role cannot be
-  # used to mint a more powerful role (privilege escalation guard for S5).
-  AppPermissionsBoundary:
+  # ================================================================ stg
+  # Caps every role the stg app stack creates (privilege-escalation guard, S5).
+  StgAppPermissionsBoundary:
     Type: AWS::IAM::ManagedPolicy
     Properties:
-      ManagedPolicyName:
-        Fn::Sub: family-hub-${Stage}-app-boundary
+      ManagedPolicyName: family-hub-stg-app-boundary
       PolicyDocument:
         Version: "2012-10-17"
         Statement:
@@ -103,13 +78,7 @@ Resources:
             Effect: Allow
             Action: [logs:CreateLogStream, logs:PutLogEvents]
             Resource:
-              Fn::If:
-                - IsProd
-                - - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user:log-stream:*
-                  - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user-authorizer:log-stream:*
-                  - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user-personality:log-stream:*
-                  - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user-family:log-stream:*
-                - - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-*-stg:log-stream:*
+              - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-*-stg:log-stream:*
           - Sid: AppTables
             Effect: Allow
             Action:
@@ -122,15 +91,14 @@ Resources:
               - dynamodb:BatchWriteItem
               - dynamodb:ConditionCheckItem
             Resource:
-              - Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-*-${Stage}
-              - Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-*-${Stage}/index/gsi1
+              - Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-*-stg
+              - Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-*-stg/index/gsi1
 
-  # ---------------------------------------------------------------- CloudFormation role
-  CloudFormationRole:
+  # CloudFormation uses this role to deploy stack family-hub-stg. It can only reach stg resources.
+  StgCloudFormationRole:
     Type: AWS::IAM::Role
     Properties:
-      RoleName:
-        Fn::Sub: family-hub-${Stage}-cloudformation-role
+      RoleName: family-hub-stg-cloudformation-role
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
@@ -138,7 +106,7 @@ Resources:
             Principal: { Service: cloudformation.amazonaws.com }
             Action: sts:AssumeRole
       Policies:
-        - PolicyName: deploy-family-hub-app
+        - PolicyName: deploy-family-hub-stg
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
@@ -151,7 +119,7 @@ Resources:
                 Effect: Allow
                 Action: [s3:GetObject, s3:GetObjectVersion]
                 Resource:
-                  Fn::Sub: ${ArtifactBucket.Arn}/family-hub-${Stage}/*
+                  Fn::Sub: ${ArtifactBucket.Arn}/family-hub/*
               - Sid: Functions
                 Effect: Allow
                 Action:
@@ -172,21 +140,15 @@ Resources:
                   - lambda:GetRuntimeManagementConfig
                   - lambda:PutRuntimeManagementConfig
                 Resource:
-                  Fn::If:
-                    - IsProd
-                    - - Fn::Sub: arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:family-hub-user
-                      - Fn::Sub: arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:family-hub-user-authorizer
-                      - Fn::Sub: arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:family-hub-user-personality
-                      - Fn::Sub: arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:family-hub-user-family
-                    - - Fn::Sub: arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:family-hub-*-stg
+                  - Fn::Sub: arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:family-hub-*-stg
               - Sid: RolesOnlyWithBoundary
                 Effect: Allow
                 Action: [iam:CreateRole, iam:PutRolePolicy, iam:DeleteRolePolicy, iam:PutRolePermissionsBoundary]
                 Resource:
-                  Fn::Sub: arn:${AWS::Partition}:iam::${AWS::AccountId}:role/family-hub-*-${Stage}-role
+                  Fn::Sub: arn:${AWS::Partition}:iam::${AWS::AccountId}:role/family-hub-*-stg-role
                 Condition:
                   StringEquals:
-                    iam:PermissionsBoundary: { Ref: AppPermissionsBoundary }
+                    iam:PermissionsBoundary: { Ref: StgAppPermissionsBoundary }
               - Sid: RolesManage
                 Effect: Allow
                 Action:
@@ -200,12 +162,12 @@ Resources:
                   - iam:ListAttachedRolePolicies
                   - iam:UpdateAssumeRolePolicy
                 Resource:
-                  Fn::Sub: arn:${AWS::Partition}:iam::${AWS::AccountId}:role/family-hub-*-${Stage}-role
+                  Fn::Sub: arn:${AWS::Partition}:iam::${AWS::AccountId}:role/family-hub-*-stg-role
               - Sid: PassRolesToLambda
                 Effect: Allow
                 Action: [iam:PassRole]
                 Resource:
-                  Fn::Sub: arn:${AWS::Partition}:iam::${AWS::AccountId}:role/family-hub-*-${Stage}-role
+                  Fn::Sub: arn:${AWS::Partition}:iam::${AWS::AccountId}:role/family-hub-*-stg-role
                 Condition:
                   StringEquals: { iam:PassedToService: lambda.amazonaws.com }
               - Sid: Tables
@@ -224,7 +186,7 @@ Resources:
                   - dynamodb:DescribeKinesisStreamingDestination
                   - dynamodb:DescribeContributorInsights
                 Resource:
-                  Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-*-${Stage}
+                  Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-*-stg
               - Sid: LogGroups
                 Effect: Allow
                 Action:
@@ -236,18 +198,8 @@ Resources:
                   - logs:UntagResource
                   - logs:ListTagsForResource
                 Resource:
-                  Fn::If:
-                    - IsProd
-                    - - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user
-                      - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user:*
-                      - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user-authorizer
-                      - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user-authorizer:*
-                      - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user-personality
-                      - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user-personality:*
-                      - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user-family
-                      - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user-family:*
-                    - - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-*-stg
-                      - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-*-stg:*
+                  - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-*-stg
+                  - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-*-stg:*
               - Sid: DescribeLogGroups
                 Effect: Allow
                 Action: [logs:DescribeLogGroups]
@@ -261,12 +213,171 @@ Resources:
                   - Fn::Sub: arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis/*
                   - Fn::Sub: arn:${AWS::Partition}:apigateway:${AWS::Region}::/tags/*
 
-  # ---------------------------------------------------------------- CodeBuild
+  # ================================================================ prod
+  # Caps every role the prod app stack creates (privilege-escalation guard, S5).
+  ProdAppPermissionsBoundary:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: family-hub-prod-app-boundary
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: LambdaLogs
+            Effect: Allow
+            Action: [logs:CreateLogStream, logs:PutLogEvents]
+            Resource:
+              - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user:log-stream:*
+              - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user-authorizer:log-stream:*
+              - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user-personality:log-stream:*
+              - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user-family:log-stream:*
+          - Sid: AppTables
+            Effect: Allow
+            Action:
+              - dynamodb:GetItem
+              - dynamodb:PutItem
+              - dynamodb:UpdateItem
+              - dynamodb:DeleteItem
+              - dynamodb:Query
+              - dynamodb:BatchGetItem
+              - dynamodb:BatchWriteItem
+              - dynamodb:ConditionCheckItem
+            Resource:
+              - Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-*-prod
+              - Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-*-prod/index/gsi1
+
+  # CloudFormation uses this role to deploy stack family-hub-prod. It can only reach prod resources.
+  ProdCloudFormationRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: family-hub-prod-cloudformation-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: cloudformation.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: deploy-family-hub-prod
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: SamTransform
+                Effect: Allow
+                Action: [cloudformation:CreateChangeSet]
+                Resource:
+                  Fn::Sub: arn:${AWS::Partition}:cloudformation:${AWS::Region}:aws:transform/Serverless-2016-10-31
+              - Sid: ReadPackagedCode
+                Effect: Allow
+                Action: [s3:GetObject, s3:GetObjectVersion]
+                Resource:
+                  Fn::Sub: ${ArtifactBucket.Arn}/family-hub/*
+              - Sid: Functions
+                Effect: Allow
+                Action:
+                  - lambda:CreateFunction
+                  - lambda:DeleteFunction
+                  - lambda:GetFunction
+                  - lambda:GetFunctionConfiguration
+                  - lambda:UpdateFunctionCode
+                  - lambda:UpdateFunctionConfiguration
+                  - lambda:AddPermission
+                  - lambda:RemovePermission
+                  - lambda:TagResource
+                  - lambda:UntagResource
+                  - lambda:ListTags
+                  - lambda:ListVersionsByFunction
+                  - lambda:GetPolicy
+                  - lambda:GetFunctionCodeSigningConfig
+                  - lambda:GetRuntimeManagementConfig
+                  - lambda:PutRuntimeManagementConfig
+                Resource:
+                  - Fn::Sub: arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:family-hub-user
+                  - Fn::Sub: arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:family-hub-user-authorizer
+                  - Fn::Sub: arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:family-hub-user-personality
+                  - Fn::Sub: arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:family-hub-user-family
+              - Sid: RolesOnlyWithBoundary
+                Effect: Allow
+                Action: [iam:CreateRole, iam:PutRolePolicy, iam:DeleteRolePolicy, iam:PutRolePermissionsBoundary]
+                Resource:
+                  Fn::Sub: arn:${AWS::Partition}:iam::${AWS::AccountId}:role/family-hub-*-prod-role
+                Condition:
+                  StringEquals:
+                    iam:PermissionsBoundary: { Ref: ProdAppPermissionsBoundary }
+              - Sid: RolesManage
+                Effect: Allow
+                Action:
+                  - iam:GetRole
+                  - iam:GetRolePolicy
+                  - iam:DeleteRole
+                  - iam:TagRole
+                  - iam:UntagRole
+                  - iam:ListRoleTags
+                  - iam:ListRolePolicies
+                  - iam:ListAttachedRolePolicies
+                  - iam:UpdateAssumeRolePolicy
+                Resource:
+                  Fn::Sub: arn:${AWS::Partition}:iam::${AWS::AccountId}:role/family-hub-*-prod-role
+              - Sid: PassRolesToLambda
+                Effect: Allow
+                Action: [iam:PassRole]
+                Resource:
+                  Fn::Sub: arn:${AWS::Partition}:iam::${AWS::AccountId}:role/family-hub-*-prod-role
+                Condition:
+                  StringEquals: { iam:PassedToService: lambda.amazonaws.com }
+              - Sid: Tables
+                Effect: Allow
+                Action:
+                  - dynamodb:CreateTable
+                  - dynamodb:DescribeTable
+                  - dynamodb:UpdateTable
+                  - dynamodb:DescribeTimeToLive
+                  - dynamodb:UpdateTimeToLive
+                  - dynamodb:DescribeContinuousBackups
+                  - dynamodb:UpdateContinuousBackups
+                  - dynamodb:TagResource
+                  - dynamodb:UntagResource
+                  - dynamodb:ListTagsOfResource
+                  - dynamodb:DescribeKinesisStreamingDestination
+                  - dynamodb:DescribeContributorInsights
+                Resource:
+                  Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-*-prod
+              - Sid: LogGroups
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:DeleteLogGroup
+                  - logs:PutRetentionPolicy
+                  - logs:DeleteRetentionPolicy
+                  - logs:TagResource
+                  - logs:UntagResource
+                  - logs:ListTagsForResource
+                Resource:
+                  - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user
+                  - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user:*
+                  - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user-authorizer
+                  - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user-authorizer:*
+                  - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user-personality
+                  - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user-personality:*
+                  - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user-family
+                  - Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user-family:*
+              - Sid: DescribeLogGroups
+                Effect: Allow
+                Action: [logs:DescribeLogGroups]
+                Resource:
+                  Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:*
+              - Sid: HttpApi
+                Effect: Allow
+                Action: [apigateway:GET, apigateway:POST, apigateway:PUT, apigateway:PATCH, apigateway:DELETE]
+                Resource:
+                  - Fn::Sub: arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis
+                  - Fn::Sub: arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis/*
+                  - Fn::Sub: arn:${AWS::Partition}:apigateway:${AWS::Region}::/tags/*
+
+  # ================================================================ CodeBuild
   BuildRole:
     Type: AWS::IAM::Role
     Properties:
-      RoleName:
-        Fn::Sub: family-hub-${Stage}-codebuild-role
+      RoleName: family-hub-codebuild-role
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
@@ -289,20 +400,19 @@ Resources:
                 Effect: Allow
                 Action: [s3:GetObject, s3:GetObjectVersion, s3:PutObject]
                 Resource:
-                  Fn::Sub: ${ArtifactBucket.Arn}/family-hub-${Stage}/*
+                  Fn::Sub: ${ArtifactBucket.Arn}/family-hub/*
               - Sid: ListArtifactPrefix
                 Effect: Allow
                 Action: [s3:ListBucket]
                 Resource:
                   Fn::GetAtt: [ArtifactBucket, Arn]
                 Condition:
-                  StringLike: { s3:prefix: { Fn::Sub: "family-hub-${Stage}/*" } }
+                  StringLike: { s3:prefix: "family-hub/*" }
 
   BuildProject:
     Type: AWS::CodeBuild::Project
     Properties:
-      Name:
-        Fn::Sub: family-hub-${Stage}
+      Name: family-hub
       ServiceRole:
         Fn::GetAtt: [BuildRole, Arn]
       Artifacts: { Type: CODEPIPELINE }
@@ -316,19 +426,17 @@ Resources:
           - Name: ARTIFACT_BUCKET
             Value: { Ref: ArtifactBucket }
           - Name: ARTIFACT_PREFIX
-            Value:
-              Fn::Sub: family-hub-${Stage}/sam
+            Value: family-hub/sam
       LogsConfig:
         CloudWatchLogs:
           Status: ENABLED
           GroupName: { Ref: BuildLogGroup }
 
-  # ---------------------------------------------------------------- Pipeline
+  # ================================================================ Pipeline
   PipelineRole:
     Type: AWS::IAM::Role
     Properties:
-      RoleName:
-        Fn::Sub: family-hub-${Stage}-codepipeline-role
+      RoleName: family-hub-codepipeline-role
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
@@ -344,7 +452,7 @@ Resources:
                 Effect: Allow
                 Action: [s3:GetObject, s3:GetObjectVersion, s3:PutObject]
                 Resource:
-                  Fn::Sub: ${ArtifactBucket.Arn}/family-hub-${Stage}/*
+                  Fn::Sub: ${ArtifactBucket.Arn}/family-hub/*
               - Sid: ArtifactBucket
                 Effect: Allow
                 Action: [s3:GetBucketVersioning, s3:GetBucketLocation]
@@ -375,32 +483,26 @@ Resources:
                   - cloudformation:DeleteChangeSet
                   - cloudformation:DescribeStacks
                 Resource:
-                  Fn::Sub: arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/family-hub-${Stage}/*
+                  - Fn::Sub: arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/family-hub-stg/*
+                  - Fn::Sub: arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/family-hub-prod/*
               - Sid: SamTransform
                 Effect: Allow
                 Action: [cloudformation:CreateChangeSet]
                 Resource:
                   Fn::Sub: arn:${AWS::Partition}:cloudformation:${AWS::Region}:aws:transform/Serverless-2016-10-31
-              - Sid: PassCloudFormationRole
+              - Sid: PassCloudFormationRoles
                 Effect: Allow
                 Action: [iam:PassRole]
                 Resource:
-                  Fn::GetAtt: [CloudFormationRole, Arn]
+                  - Fn::GetAtt: [StgCloudFormationRole, Arn]
+                  - Fn::GetAtt: [ProdCloudFormationRole, Arn]
                 Condition:
                   StringEquals: { iam:PassedToService: cloudformation.amazonaws.com }
-              - Fn::If:
-                  - HasEmail
-                  - Sid: NotifyApprover
-                    Effect: Allow
-                    Action: [sns:Publish]
-                    Resource: { Ref: NotificationTopic }
-                  - Ref: AWS::NoValue
 
   Pipeline:
     Type: AWS::CodePipeline::Pipeline
     Properties:
-      Name:
-        Fn::Sub: family-hub-${Stage}
+      Name: family-hub
       PipelineType: V2
       ExecutionMode: SUPERSEDED
       RoleArn:
@@ -427,52 +529,65 @@ Resources:
                 ProjectName: { Ref: BuildProject }
               InputArtifacts: [{ Name: Source }]
               OutputArtifacts: [{ Name: Packaged }]
-        - Name: Deploy
+        - Name: DeployStg
           Actions:
-            - Name: CreateChangeSet
+            - Name: CreateChangeSetStg
               RunOrder: 1
               ActionTypeId: { Category: Deploy, Owner: AWS, Provider: CloudFormation, Version: "1" }
               InputArtifacts: [{ Name: Packaged }]
               Configuration:
                 ActionMode: CHANGE_SET_REPLACE
-                StackName:
-                  Fn::Sub: family-hub-${Stage}
-                ChangeSetName:
-                  Fn::Sub: family-hub-${Stage}-changeset
+                StackName: family-hub-stg
+                ChangeSetName: family-hub-stg-changeset
                 TemplatePath: Packaged::packaged.yaml
                 Capabilities: CAPABILITY_IAM,CAPABILITY_NAMED_IAM,CAPABILITY_AUTO_EXPAND
                 RoleArn:
-                  Fn::GetAtt: [CloudFormationRole, Arn]
+                  Fn::GetAtt: [StgCloudFormationRole, Arn]
                 ParameterOverrides:
-                  Fn::Sub: '{"Stage":"${Stage}","PermissionsBoundaryArn":"${AppPermissionsBoundary}"}'
-            - Fn::If:
-                - NeedsApproval
-                - Name: ReviewChangeSet
-                  RunOrder: 2
-                  ActionTypeId: { Category: Approval, Owner: AWS, Provider: Manual, Version: "1" }
-                  Configuration:
-                    Fn::If:
-                      - HasEmail
-                      - NotificationArn: { Ref: NotificationTopic }
-                        CustomData: Xem change set family-hub stack trong CloudFormation rồi duyệt.
-                      - CustomData: Xem change set family-hub stack trong CloudFormation rồi duyệt.
-                - Ref: AWS::NoValue
-            - Name: ExecuteChangeSet
+                  Fn::Sub: '{"Stage":"stg","PermissionsBoundaryArn":"${StgAppPermissionsBoundary}"}'
+            - Name: ExecuteStg
+              RunOrder: 2
+              ActionTypeId: { Category: Deploy, Owner: AWS, Provider: CloudFormation, Version: "1" }
+              Configuration:
+                ActionMode: CHANGE_SET_EXECUTE
+                StackName: family-hub-stg
+                ChangeSetName: family-hub-stg-changeset
+        - Name: PromoteToProd
+          Actions:
+            - Name: CreateChangeSetProd
+              RunOrder: 1
+              ActionTypeId: { Category: Deploy, Owner: AWS, Provider: CloudFormation, Version: "1" }
+              InputArtifacts: [{ Name: Packaged }]
+              Configuration:
+                ActionMode: CHANGE_SET_REPLACE
+                StackName: family-hub-prod
+                ChangeSetName: family-hub-prod-changeset
+                TemplatePath: Packaged::packaged.yaml
+                Capabilities: CAPABILITY_IAM,CAPABILITY_NAMED_IAM,CAPABILITY_AUTO_EXPAND
+                RoleArn:
+                  Fn::GetAtt: [ProdCloudFormationRole, Arn]
+                ParameterOverrides:
+                  Fn::Sub: '{"Stage":"prod","PermissionsBoundaryArn":"${ProdAppPermissionsBoundary}"}'
+            - Name: PromoteToProd
+              RunOrder: 2
+              ActionTypeId: { Category: Approval, Owner: AWS, Provider: Manual, Version: "1" }
+              Configuration:
+                CustomData: >-
+                  Đã thử stg ổn? Xem change set của stack family-hub-prod trong CloudFormation rồi Approve
+                  để đưa đúng gói này lên prod.
+            - Name: ExecuteProd
               RunOrder: 3
               ActionTypeId: { Category: Deploy, Owner: AWS, Provider: CloudFormation, Version: "1" }
               Configuration:
                 ActionMode: CHANGE_SET_EXECUTE
-                StackName:
-                  Fn::Sub: family-hub-${Stage}
-                ChangeSetName:
-                  Fn::Sub: family-hub-${Stage}-changeset
+                StackName: family-hub-prod
+                ChangeSetName: family-hub-prod-changeset
 
   # Push to the release branch starts the pipeline (no polling).
   TriggerRole:
     Type: AWS::IAM::Role
     Properties:
-      RoleName:
-        Fn::Sub: family-hub-${Stage}-pipeline-trigger-role
+      RoleName: family-hub-pipeline-trigger-role
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
@@ -492,8 +607,7 @@ Resources:
   TriggerRule:
     Type: AWS::Events::Rule
     Properties:
-      Name:
-        Fn::Sub: family-hub-${Stage}-release-push
+      Name: family-hub-release-push
       EventPattern:
         source: [aws.codecommit]
         detail-type: [CodeCommit Repository State Change]
@@ -510,52 +624,8 @@ Resources:
           RoleArn:
             Fn::GetAtt: [TriggerRole, Arn]
 
-  # ---------------------------------------------------------------- Notifications (optional)
-  NotificationTopic:
-    Type: AWS::SNS::Topic
-    Condition: HasEmail
-    Properties:
-      TopicName:
-        Fn::Sub: family-hub-${Stage}-pipeline
-      Subscription:
-        - Protocol: email
-          Endpoint: { Ref: NotificationEmail }
-
-  NotificationTopicPolicy:
-    Type: AWS::SNS::TopicPolicy
-    Condition: HasEmail
-    Properties:
-      Topics: [{ Ref: NotificationTopic }]
-      PolicyDocument:
-        Version: "2012-10-17"
-        Statement:
-          - Sid: CodeStarNotifications
-            Effect: Allow
-            Principal: { Service: codestar-notifications.amazonaws.com }
-            Action: sns:Publish
-            Resource: { Ref: NotificationTopic }
-            Condition:
-              StringEquals: { aws:SourceAccount: { Ref: AWS::AccountId } }
-
-  PipelineFailureNotification:
-    Type: AWS::CodeStarNotifications::NotificationRule
-    Condition: HasEmail
-    Properties:
-      Name:
-        Fn::Sub: family-hub-${Stage}-pipeline-failed
-      DetailType: BASIC
-      Resource:
-        Fn::Sub: arn:${AWS::Partition}:codepipeline:${AWS::Region}:${AWS::AccountId}:${Pipeline}
-      EventTypeIds:
-        - codepipeline-pipeline-pipeline-execution-failed
-      Targets:
-        - TargetType: SNS
-          TargetAddress: { Ref: NotificationTopic }
-
 Outputs:
   PipelineName:
     Value: { Ref: Pipeline }
   ArtifactBucketName:
     Value: { Ref: ArtifactBucket }
-  AppPermissionsBoundaryArn:
-    Value: { Ref: AppPermissionsBoundary }
