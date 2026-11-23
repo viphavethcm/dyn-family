@@ -1,0 +1,385 @@
+// Tests for template.yaml and pipeline.yaml. They encode the security rules of
+// the brief (S4, S5, S6, S8) and keep routes identical across code, gateway and
+// OpenAPI. They run in `make ci` without AWS credentials.
+package infra_test
+
+import (
+	"bytes"
+	"context"
+	"log/slog"
+	"os"
+	"regexp"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/getkin/kin-openapi/openapi3"
+	"gopkg.in/yaml.v3"
+
+	"family-hub/internal/family"
+	"family-hub/internal/personality"
+	"family-hub/internal/platform/clock"
+	"family-hub/internal/platform/httpx"
+	"family-hub/internal/platform/idempotency"
+	"family-hub/internal/platform/logx"
+	"family-hub/internal/platform/store"
+	"family-hub/internal/user"
+)
+
+type doc = map[string]any
+
+func loadYAML(t *testing.T, path string) doc {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d doc
+	if err := yaml.Unmarshal(raw, &d); err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	return d
+}
+
+func resources(d doc, typ string) map[string]doc {
+	out := map[string]doc{}
+	for name, r := range d["Resources"].(doc) {
+		res := r.(doc)
+		if res["Type"] == typ {
+			out[name] = res
+		}
+	}
+	return out
+}
+
+func props(r doc) doc { return r["Properties"].(doc) }
+
+// str renders a scalar or the string inside Fn::Sub / Ref for pattern checks.
+func str(v any) string {
+	switch t := v.(type) {
+	case string:
+		return t
+	case doc:
+		if s, ok := t["Fn::Sub"].(string); ok {
+			return s
+		}
+		if s, ok := t["Ref"].(string); ok {
+			return "Ref:" + s
+		}
+		if g, ok := t["Fn::GetAtt"].([]any); ok {
+			return "GetAtt:" + g[0].(string)
+		}
+	}
+	return ""
+}
+
+func list(v any) []any {
+	if l, ok := v.([]any); ok {
+		return l
+	}
+	return []any{v}
+}
+
+// statements returns every identity-policy statement (roles and managed policies).
+func statements(d doc) []doc {
+	var out []doc
+	add := func(pd any) {
+		for _, s := range list(pd.(doc)["Statement"]) {
+			if m, ok := s.(doc); ok {
+				if inner, ok := m["Fn::If"].([]any); ok {
+					if m2, ok := inner[1].(doc); ok {
+						out = append(out, m2)
+					}
+					continue
+				}
+				out = append(out, m)
+			}
+		}
+	}
+	for _, r := range resources(d, "AWS::IAM::Role") {
+		for _, p := range list(props(r)["Policies"]) {
+			add(p.(doc)["PolicyDocument"])
+		}
+	}
+	for _, r := range resources(d, "AWS::IAM::ManagedPolicy") {
+		add(props(r)["PolicyDocument"])
+	}
+	return out
+}
+
+// Documented wildcard exceptions (docs/BACKEND_BRIEF.md, "Ngoại lệ S5").
+var appWildcards = []*regexp.Regexp{
+	regexp.MustCompile(`:log-group:/aws/lambda/family-hub-[a-z-]+:log-stream:\*$`),
+}
+
+var pipelineWildcards = append([]*regexp.Regexp{
+	regexp.MustCompile(`:log-group:/aws/lambda/family-hub-\*:log-stream:\*$`),
+	regexp.MustCompile(`^\$\{ArtifactBucket\.Arn\}/family-hub-\$\{Stage\}/\*$`),
+	regexp.MustCompile(`:function:family-hub-\*$`),
+	regexp.MustCompile(`:role/family-hub-\*-\$\{Stage\}-role$`),
+	regexp.MustCompile(`:table/family-hub-\*-\$\{Stage\}(/index/gsi1)?$`),
+	regexp.MustCompile(`:log-group:/aws/lambda/family-hub-\*$`),
+	regexp.MustCompile(`:log-group:\*$`),
+	regexp.MustCompile(`::/apis/\*$`),
+	regexp.MustCompile(`::/tags/\*$`),
+	regexp.MustCompile(`:stack/family-hub-\$\{Stage\}/\*$`),
+}, appWildcards...)
+
+func checkLeastPrivilege(t *testing.T, file string, allowed []*regexp.Regexp) {
+	t.Helper()
+	sts := statements(loadYAML(t, file))
+	if len(sts) == 0 {
+		t.Fatalf("%s: no statements found", file)
+	}
+	for _, s := range sts {
+		for _, a := range list(s["Action"]) {
+			if strings.Contains(str(a), "*") {
+				t.Errorf("%s: wildcard action %q", file, str(a))
+			}
+		}
+		if s["NotAction"] != nil || s["NotResource"] != nil {
+			t.Errorf("%s: NotAction/NotResource not allowed", file)
+		}
+		for _, r := range list(s["Resource"]) {
+			res := str(r)
+			if res == "" && r != nil {
+				continue // Ref/GetAtt maps resolve to exact ARNs
+			}
+			if !strings.Contains(res, "*") {
+				continue
+			}
+			ok := false
+			for _, re := range allowed {
+				if re.MatchString(res) {
+					ok = true
+				}
+			}
+			if !ok {
+				t.Errorf("%s: undocumented wildcard resource %q", file, res)
+			}
+		}
+	}
+}
+
+func TestS5_TemplateLeastPrivilege(t *testing.T) {
+	checkLeastPrivilege(t, "template.yaml", appWildcards)
+}
+
+func TestS5_PipelineLeastPrivilege(t *testing.T) {
+	checkLeastPrivilege(t, "pipeline.yaml", pipelineWildcards)
+}
+
+// S5: each Lambda has its own role, capped by the permissions boundary.
+func TestS5_OneRolePerFunction(t *testing.T) {
+	d := loadYAML(t, "template.yaml")
+	roles := resources(d, "AWS::IAM::Role")
+	used := map[string]string{}
+	for name, fn := range resources(d, "AWS::Serverless::Function") {
+		role := str(props(fn)["Role"])
+		if !strings.HasPrefix(role, "GetAtt:") {
+			t.Fatalf("%s must use an explicit role", name)
+		}
+		roleName := strings.TrimPrefix(role, "GetAtt:")
+		if prev, dup := used[roleName]; dup {
+			t.Errorf("%s and %s share role %s", name, prev, roleName)
+		}
+		used[roleName] = name
+		r, ok := roles[roleName]
+		if !ok {
+			t.Fatalf("role %s not found", roleName)
+		}
+		if str(props(r)["PermissionsBoundary"]) != "Ref:PermissionsBoundaryArn" {
+			t.Errorf("%s has no permissions boundary", roleName)
+		}
+		if props(r)["ManagedPolicyArns"] != nil {
+			t.Errorf("%s must not attach managed policies", roleName)
+		}
+	}
+	if len(used) != 4 || len(roles) != 4 {
+		t.Fatalf("expected 4 functions with 4 roles, got %d/%d", len(used), len(roles))
+	}
+}
+
+// S6: on-demand, KMS at rest, PITR, deletion protection, retained, TTL; prefix family-hub-.
+func TestS6_Tables(t *testing.T) {
+	tables := resources(loadYAML(t, "template.yaml"), "AWS::DynamoDB::Table")
+	want := map[string]bool{
+		"family-hub-user-${Stage}": true, "family-hub-user-personality-${Stage}": true,
+		"family-hub-user-family-${Stage}": true, "family-hub-product-config-${Stage}": false, // value = needs TTL
+	}
+	if len(tables) != len(want) {
+		t.Fatalf("expected %d tables, got %d", len(want), len(tables))
+	}
+	for name, tb := range tables {
+		p := props(tb)
+		tableName := str(p["TableName"])
+		needsTTL, known := want[tableName]
+		if !known {
+			t.Errorf("%s: unexpected table name %q", name, tableName)
+		}
+		if p["BillingMode"] != "PAY_PER_REQUEST" {
+			t.Errorf("%s: not on-demand", name)
+		}
+		if sse := p["SSESpecification"].(doc); sse["SSEEnabled"] != true || sse["SSEType"] != "KMS" {
+			t.Errorf("%s: SSE KMS missing", name)
+		}
+		if p["PointInTimeRecoverySpecification"].(doc)["PointInTimeRecoveryEnabled"] != true {
+			t.Errorf("%s: PITR missing", name)
+		}
+		if p["DeletionProtectionEnabled"] != true || tb["DeletionPolicy"] != "Retain" || tb["UpdateReplacePolicy"] != "Retain" {
+			t.Errorf("%s: deletion protection/retain missing", name)
+		}
+		ttl, hasTTL := p["TimeToLiveSpecification"].(doc)
+		if needsTTL && (!hasTTL || ttl["AttributeName"] != store.AttrExpiresAt || ttl["Enabled"] != true) {
+			t.Errorf("%s: TTL on %s missing", name, store.AttrExpiresAt)
+		}
+	}
+}
+
+// S8: every log group keeps 30 days.
+func TestS8_LogRetention30Days(t *testing.T) {
+	for _, file := range []string{"template.yaml", "pipeline.yaml"} {
+		groups := resources(loadYAML(t, file), "AWS::Logs::LogGroup")
+		if len(groups) == 0 {
+			t.Fatalf("%s: no log groups", file)
+		}
+		for name, g := range groups {
+			if props(g)["RetentionInDays"] != 30 {
+				t.Errorf("%s/%s: retention must be 30", file, name)
+			}
+		}
+	}
+	d := loadYAML(t, "template.yaml")
+	for name, fn := range resources(d, "AWS::Serverless::Function") {
+		if props(fn)["LoggingConfig"] == nil {
+			t.Errorf("%s must log to its managed log group", name)
+		}
+	}
+}
+
+// S1/S2/S3: environment variables only carry non-secret references.
+func TestS1_EnvironmentHasNoSecrets(t *testing.T) {
+	allowed := map[string]bool{"STAGE": true, "LOG_LEVEL": true, "TABLE_NAME": true, "CONFIG_TABLE_NAME": true}
+	for name, fn := range resources(loadYAML(t, "template.yaml"), "AWS::Serverless::Function") {
+		vars := props(fn)["Environment"].(doc)["Variables"].(doc)
+		for k, v := range vars {
+			if !allowed[k] || logx.IsSensitiveKey(k) {
+				t.Errorf("%s: env %s not allowed", name, k)
+			}
+			if _, isRef := v.(doc); !isRef {
+				t.Errorf("%s: env %s must be a Ref, not a literal", name, k)
+			}
+		}
+	}
+}
+
+// S4: no hardcoded account id or region; no static credentials.
+func TestS4_NoHardcodedAccountRegionOrKeys(t *testing.T) {
+	account := regexp.MustCompile(`\b\d{12}\b`)
+	region := regexp.MustCompile(`\b(ap|us|eu|sa|ca|me|af|il|mx)-(north|south|east|west|central|southeast|northeast)-\d\b`)
+	for _, file := range []string{"template.yaml", "pipeline.yaml", "buildspec.yml"} {
+		raw, _ := os.ReadFile(file)
+		text := string(raw)
+		if account.MatchString(text) {
+			t.Errorf("%s: hardcoded account id", file)
+		}
+		if region.MatchString(text) {
+			t.Errorf("%s: hardcoded region", file)
+		}
+		for _, bad := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AKIA"} {
+			if strings.Contains(text, bad) {
+				t.Errorf("%s: contains %s", file, bad)
+			}
+		}
+	}
+}
+
+func TestNaming(t *testing.T) {
+	d := loadYAML(t, "template.yaml")
+	api := props(resources(d, "AWS::Serverless::HttpApi")["IngressApi"])
+	if api["Name"] != "family-hub-ingress-apigw" || str(api["StageName"]) != "Ref:Stage" {
+		t.Errorf("api naming: %v", api["Name"])
+	}
+	want := map[string]bool{"family-hub-user": true, "family-hub-user-authorizer": true, "family-hub-user-personality": true, "family-hub-user-family": true}
+	for name, fn := range resources(d, "AWS::Serverless::Function") {
+		if !want[str(props(fn)["FunctionName"])] {
+			t.Errorf("%s: unexpected function name %v", name, props(fn)["FunctionName"])
+		}
+	}
+}
+
+// templateRoutes maps function logical id -> route keys, and lists public routes.
+func templateRoutes(t *testing.T) (map[string][]string, []string) {
+	out := map[string][]string{}
+	var public []string
+	for name, fn := range resources(loadYAML(t, "template.yaml"), "AWS::Serverless::Function") {
+		events, _ := props(fn)["Events"].(doc)
+		out[name] = []string{}
+		for _, e := range events {
+			ev := e.(doc)
+			if ev["Type"] != "HttpApi" {
+				continue
+			}
+			p := ev["Properties"].(doc)
+			key := p["Method"].(string) + " " + p["Path"].(string)
+			out[name] = append(out[name], key)
+			if auth, ok := p["Auth"].(doc); ok && auth["Authorizer"] == "NONE" {
+				public = append(public, key)
+			}
+		}
+		sort.Strings(out[name])
+	}
+	sort.Strings(public)
+	return out, public
+}
+
+func routerKeys(register func(*httpx.Router)) []string {
+	rt := httpx.NewRouter(logx.New(&bytes.Buffer{}, slog.LevelError))
+	register(rt)
+	keys := rt.RouteKeys()
+	sort.Strings(keys)
+	return keys
+}
+
+// Routes are identical in the Go routers, the gateway and the OpenAPI contract.
+func TestRoutesMatchCodeTemplateAndOpenAPI(t *testing.T) {
+	opts := idempotency.Options{Store: store.NewMemory(), Clock: clock.System{}, TTL: func(context.Context) time.Duration { return time.Hour }, Log: logx.New(&bytes.Buffer{}, slog.LevelError)}
+	code := map[string][]string{
+		"UserFunction":            routerKeys((&user.Service{}).Register),
+		"UserPersonalityFunction": routerKeys(personality.NewService(opts).Register),
+		"UserFamilyFunction":      routerKeys(family.NewService(opts).Register),
+		"UserAuthorizerFunction":  {},
+	}
+	tmpl, public := templateRoutes(t)
+	var all []string
+	for fn, keys := range tmpl {
+		if strings.Join(keys, ",") != strings.Join(code[fn], ",") {
+			t.Errorf("%s: template %v != code %v", fn, keys, code[fn])
+		}
+		all = append(all, keys...)
+	}
+	sort.Strings(all)
+
+	spec, err := openapi3.NewLoader().LoadFromFile("api/openapi.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var specKeys, specPublic []string
+	for path, item := range spec.Paths.Map() {
+		for method, op := range item.Operations() {
+			specKeys = append(specKeys, method+" "+path)
+			if op.Security != nil && len(*op.Security) == 0 {
+				specPublic = append(specPublic, method+" "+path)
+			}
+		}
+	}
+	sort.Strings(specKeys)
+	sort.Strings(specPublic)
+	if strings.Join(all, ",") != strings.Join(specKeys, ",") {
+		t.Errorf("gateway routes %v\nOpenAPI routes  %v", all, specKeys)
+	}
+	if strings.Join(public, ",") != strings.Join(specPublic, ",") {
+		t.Errorf("public routes: gateway %v, OpenAPI %v", public, specPublic)
+	}
+}

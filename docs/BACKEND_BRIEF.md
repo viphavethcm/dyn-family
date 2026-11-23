@@ -1,0 +1,128 @@
+# BACKEND_BRIEF: quyết định kỹ thuật
+
+Cập nhật theo từng ticket (DoD). Mỗi quyết định ghi: chọn gì, vì sao, đổi lấy gì.
+
+## 1. Kiến trúc (Di duyệt 2026-11-23)
+
+| Thành phần | Tên AWS | Ghi chú |
+| --- | --- | --- |
+| API Gateway HTTP API | `family-hub-ingress-apigw`, stage `prod` | Rẻ hơn REST API ~70%. Throttle 20 req/s, burst 50. Không có WAF (đề xuất khi public) |
+| Lambda authorizer | `family-hub-user-authorizer` | Payload 2.0, simple response, cache 300 s theo header Authorization. Chỉ xác minh token, không có quyền DB |
+| Lambda | `family-hub-user` | Tài khoản, đăng nhập (BE-03), `GET /v1/config`. Function duy nhất sẽ được đọc khoá ký token |
+| Lambda | `family-hub-user-personality` | Chủ đề, ghi chú, thẻ, ôn tập: dữ liệu riêng từng người |
+| Lambda | `family-hub-user-family` | Sự kiện, lịch, ước mơ, câu động lực, Dashboard: dữ liệu chung gia đình |
+| Lambda | `family-hub-event-worker` | **Hoãn** (thông báo chưa làm ở MVP) |
+
+- Tách theo domain, không gộp một Lambda và không mỗi endpoint một Lambda. Lý do: mỗi Lambda chỉ có quyền
+  trên dữ liệu của nó (S5); chi phí Lambda không phụ thuộc số function.
+- Go 1.26, `provided.al2023`, arm64, 256 MB, timeout 10 s. Một Go module, mỗi function một `cmd/<tên>`,
+  dùng chung `internal/platform`.
+- Route khớp chính xác theo `RouteKey` khai báo trong `template.yaml`. Test `TestRoutesMatchCodeTemplateAndOpenAPI`
+  bắt buộc code, gateway và OpenAPI có cùng danh sách route.
+- Region `ap-southeast-1` (Di xác nhận), truyền lúc deploy, không có trong template.
+- Tên Lambda không có hậu tố môi trường (Di chốt). Bảng và stage có hậu tố `-prod`/`prod`.
+  Khi thêm `stg`: dùng tài khoản AWS riêng (đề xuất) hoặc thêm hậu tố vào tên Lambda.
+
+## 2. DynamoDB
+
+4 bảng (đề xuất P-02, Di duyệt; BE-02 ghi "một bảng"). Chung cho mọi bảng: on-demand, mã hoá KMS bằng khoá
+AWS quản lý `aws/dynamodb` (miễn phí, Di yêu cầu bỏ khoá tự quản), PITR, deletion protection,
+`DeletionPolicy: Retain`, khoá `pk` (S) + `sk` (S), TTL trên thuộc tính `expiresAt` (epoch giây).
+
+### `family-hub-user-<stage>` (family-hub-user)
+
+| Item | pk | sk | Ghi chú |
+| --- | --- | --- | --- |
+| Hồ sơ người dùng | `USER#<userId>` | `PROFILE` | familyId, displayName, role, passwordHash (BE-03) |
+| Tra cứu SĐT (duy nhất) | `PHONE#<+84...>` | `USER` | userId. Ghi bằng transaction với PROFILE để SĐT không trùng |
+| Khoá đăng nhập | `PHONE#<+84...>` | `LOCK` | failedCount, lockedUntil, `expiresAt` TTL |
+| Phiên / refresh token | `USER#<userId>` | `SESSION#<sessionId>` | hash của refresh token, sessionExpiresAt, `expiresAt` TTL |
+| Gia đình | `FAMILY#<familyId>` | `META` / `MEMBER#<userId>` | Thành viên để admin quản lý (BE-17) |
+
+Chi tiết chốt ở BE-03.
+
+### `family-hub-user-personality-<stage>` (family-hub-user-personality)
+
+Partition theo người dùng: mọi item của một người nằm dưới `pk = USER#<userId>`, tạo bằng `store.ForUser(identity)`.
+
+| Item | sk | GSI |
+| --- | --- | --- |
+| Chủ đề | `TOPIC#<topicId>` | (BE-04) tên chuẩn hoá để chống trùng: item `TOPICNAME#<tên-lowercase>` cùng partition |
+| Ghi chú | `NOTE#<noteId>` | `gsi1pk = USER#<userId>#TOPIC#<topicId>`, `gsi1sk = NOTE#<createdAt>`: liệt kê theo chủ đề, mới nhất trước |
+| Thẻ | `CARD#<cardId>` | GSI ngày ôn thưa sẽ thêm ở BE-07 (`gsi2`) |
+
+Ghi chú 200 khối có thể vượt 400 KB một item: BE-05 sẽ quyết định chia nội dung (item `NOTE#<id>#PART#<n>`).
+
+### `family-hub-user-family-<stage>` (family-hub-user-family)
+
+Partition theo gia đình: `pk = FAMILY#<familyId>` qua `store.ForFamily(identity)`.
+Sự kiện `EVENT#<id>`, ước mơ `GOAL#<id>`, khoản góp `GOAL#<id>#CONTRIB#<ts>#<id>` (không lưu tên người góp, GOAL-2.3).
+`gsi1` dự phòng cho truy vấn theo ngày (BE-11).
+
+### `family-hub-product-config-<stage>`
+
+Schema và danh sách khoá: [CONFIG_REQUESTS.md](CONFIG_REQUESTS.md). Một partition `pk = CONFIG`, đọc bằng một Query,
+cache 60 s, lỗi đọc thì dùng bản cũ hoặc mặc định (thử lại sau 5 s). Không TTL.
+
+### Idempotency (DoD)
+
+- Item `pk = IDEMP#<userId>`, `sk = KEY#<Idempotency-Key>` trong bảng của chính service.
+- Lưu: trạng thái, hash SHA-256 của method + path + body, status + body phản hồi, `lockUntil` (30 s), TTL 7 ngày.
+- Lần đầu ghi bằng `attribute_not_exists`. Gửi lại: replay phản hồi. Body khác: 422. Đang chạy: 409. 5xx: xoá khoá để thử lại.
+- Không dùng cho `/auth/*` để token không bao giờ nằm trong DB.
+- Body phản hồi lưu trong bảng (đã mã hoá at rest, hết hạn sau 7 ngày) có thể chứa nội dung ghi chú.
+
+## 3. Bảo mật
+
+| Yêu cầu | Cách làm | Bằng chứng (test) |
+| --- | --- | --- |
+| S1 không secret | `.gitignore` chặn file khoá; gitleaks trong `make ci`/CodeBuild; env chỉ có tên bảng/stage | `make secrets`, `TestS1_EnvironmentHasNoSecrets`, `TestExamplesHoldNoRealLookingSecrets` |
+| S2 product_config | Bảng rỗng, repository cache + mặc định an toàn, `GET /v1/config` chỉ trả dòng `public` không phải `secretRef` | `internal/platform/config`: `TestS2_PublicSubsetExcludesPrivateAndSecretRefs`, `TestDefaultsWhenTableEmptyOrUnreachable` |
+| S3 secret thật | Chưa có secret nào ở lần này. Khoá ký token chờ Di chọn (CONFIG_REQUESTS: đề xuất SSM SecureString, $0) | — |
+| S4 không khoá dài hạn | Lambda/CodeBuild/Pipeline dùng IAM role; Di deploy bằng SSO; account/region không có trong template | `TestS4_NoHardcodedAccountRegionOrKeys` |
+| S5 IAM tối thiểu | Mỗi Lambda một role, hành động liệt kê cụ thể, permissions boundary | `TestS5_TemplateLeastPrivilege`, `TestS5_PipelineLeastPrivilege`, `TestS5_OneRolePerFunction` |
+| S6 DynamoDB | KMS, PITR, deletion protection, Retain, TTL, on-demand | `TestS6_Tables` |
+| S7 cách ly gia đình | Identity chỉ lấy từ context của authorizer; `store.Partition` chỉ tạo được từ Identity; cursor gắn partition | `TestS7_*` trong `authctx`, `store` |
+| S8 PII/log | `logx` che theo tên trường và mẫu (SĐT, Bearer, JWT); log request chỉ có route/status/latency; lỗi 5xx trả câu chung; log 30 ngày | `internal/platform/logx`, `httpx`: `TestInternalErrorsAndPanicsDoNotLeak`, `TestRequestLogHasNoHeadersOrBody`, `TestS8_LogRetention30Days` |
+| S9 mật khẩu | Thiết kế cho BE-03: argon2id (tham số trong product_config), so sánh hằng thời gian, phản hồi đồng đều (cùng thông điệp, cùng thời gian kể cả khi SĐT không tồn tại) | BE-03 |
+
+### Ngoại lệ S5 (Resource có `*`), cần Di duyệt
+
+Không có Action nào chứa `*`. Resource có `*` chỉ ở các chỗ sau, vì tên do AWS sinh hoặc phải theo tiền tố.
+Test chặn mọi wildcard ngoài danh sách này.
+
+| Nơi | Resource | Lý do |
+| --- | --- | --- |
+| Role Lambda, CodeBuild | `log-group:/aws/lambda/<tên>:log-stream:*` | Tên log stream do Lambda sinh |
+| Pipeline, CodeBuild, CloudFormation | `<artifact-bucket>/family-hub-<stage>/*` | Tên object artifact do CodePipeline/SAM sinh |
+| Role CloudFormation | `function:family-hub-*`, `role/family-hub-*-<stage>-role`, `table/family-hub-*-<stage>`, `log-group:/aws/lambda/family-hub-*` | Role deploy quản lý mọi tài nguyên của app theo tiền tố. Role tạo ra **bắt buộc** gắn permissions boundary, nên không leo quyền được |
+| Role CloudFormation | `log-group:*` chỉ cho `logs:DescribeLogGroups` | API này không hỗ trợ giới hạn theo tên |
+| Role CloudFormation | `apigateway ::/apis/*`, `::/tags/*` | ID API do AWS sinh |
+| Pipeline | `stack/family-hub-<stage>/*` | ARN stack có ID do AWS sinh |
+| Permissions boundary | `log-group:/aws/lambda/family-hub-*:log-stream:*`, `table/family-hub-*-<stage>` (+`/index/gsi1`) | Trần quyền chung cho mọi role của app |
+| Bucket policy artifact | `Deny s3:*` khi không dùng TLS | Là lệnh cấm, không cấp quyền |
+
+Role CloudFormation **không có** `dynamodb:DeleteTable`: pipeline không xoá được bảng.
+
+### Xác thực (chốt ở BE-03)
+
+- Đến khi làm BE-03, authorizer **từ chối mọi request**, chỉ `/auth/*` đi qua được (trả 501).
+- Hợp đồng: access token ngắn hạn + refresh token xoay vòng, phiên tuyệt đối 30 ngày ([FE_CONTRACT_NOTES.md](FE_CONTRACT_NOTES.md)).
+- Chọn tự quản hay Cognito: chưa chốt. Hướng đề xuất là tự quản (để khoá đúng 5 lần/15 phút), ký Ed25519,
+  private key trong SSM SecureString. Chờ Di duyệt (S3).
+
+## 4. Triển khai
+
+- `pipeline.yaml`: Di deploy tay một lần. Push vào `release/prod` thì chạy: CodeBuild (`make ci` → `sam validate --lint` →
+  `sam build` → `sam package`) → tạo change set → **Di duyệt** → thực thi.
+- CodeBuild arm64 (`amazonlinux-aarch64-standard:3.0`), Go tải theo `go.mod` (GOTOOLCHAIN=auto).
+- Artifact S3: chỉ để chứa artifact pipeline, mã hoá, chặn public, bắt buộc TLS, xoá sau 30 ngày.
+  Không phải bucket ảnh của BE-13 (vẫn chờ Di duyệt S3).
+- Hướng dẫn: [DEPLOY.md](DEPLOY.md).
+
+## 5. Quy ước code
+
+- Lỗi: chỉ `apierr` (danh mục trong `apierr.Catalog`; test so với OpenAPI).
+- Log: chỉ `logx`. Không log body, header, SĐT, token.
+- Thời gian: `clock` (Asia/Ho_Chi_Minh). Ngày `YYYY-MM-DD`, thời điểm RFC 3339 `+07:00`.
+- Truy cập DB: chỉ qua `store` với `store.ForUser/ForFamily(req.Identity)`.

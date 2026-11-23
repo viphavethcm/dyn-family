@@ -1,0 +1,534 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  family-hub delivery pipeline: CodeCommit (release branch) -> CodeBuild (test + sam package)
+  -> CloudFormation change set -> manual approval -> execute. Deployed ONCE by Di with an SSO
+  admin profile (docs/DEPLOY.md). No long-lived credentials anywhere (S4).
+  Long-form intrinsics (Ref / Fn::Sub) so tests can parse this file as plain YAML.
+
+Parameters:
+  Stage:
+    Type: String
+    AllowedValues: [prod, stg]
+    Default: prod
+  RepositoryName:
+    Type: String
+    Default: family-hub
+    Description: Existing CodeCommit repository (created by Di, see docs/DEPLOY.md).
+  BranchName:
+    Type: String
+    Default: release/prod
+    Description: Release branch that triggers this pipeline.
+  RequireManualApproval:
+    Type: String
+    AllowedValues: ["true", "false"]
+    Default: "true"
+  NotificationEmail:
+    Type: String
+    Default: ""
+    Description: Optional. Receives approval requests and pipeline failures. Not stored in the repo.
+
+Conditions:
+  HasEmail:
+    Fn::Not:
+      - Fn::Equals: [{ Ref: NotificationEmail }, ""]
+  NeedsApproval:
+    Fn::Equals: [{ Ref: RequireManualApproval }, "true"]
+
+Resources:
+  # ---------------------------------------------------------------- Artifacts
+  # S3 is used ONLY as the pipeline artifact store (required by CodePipeline and sam package).
+  # It is not the app image bucket of BE-13, which still waits for Di's approval.
+  ArtifactBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      VersioningConfiguration: { Status: Enabled }
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-artifacts
+            Status: Enabled
+            ExpirationInDays: 30
+            NoncurrentVersionExpiration: { NoncurrentDays: 7 }
+
+  ArtifactBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: { Ref: ArtifactBucket }
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: { AWS: "*" }
+            Action: s3:*
+            Resource:
+              - Fn::GetAtt: [ArtifactBucket, Arn]
+              - Fn::Sub: ${ArtifactBucket.Arn}/*
+            Condition:
+              Bool: { aws:SecureTransport: "false" }
+
+  BuildLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName:
+        Fn::Sub: /aws/codebuild/family-hub-${Stage}
+      RetentionInDays: 30
+
+  # ---------------------------------------------------------------- Permissions boundary
+  # Caps every role the application stack creates, so the CloudFormation role cannot be
+  # used to mint a more powerful role (privilege escalation guard for S5).
+  AppPermissionsBoundary:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName:
+        Fn::Sub: family-hub-${Stage}-app-boundary
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: LambdaLogs
+            Effect: Allow
+            Action: [logs:CreateLogStream, logs:PutLogEvents]
+            Resource:
+              Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-*:log-stream:*
+          - Sid: AppTables
+            Effect: Allow
+            Action:
+              - dynamodb:GetItem
+              - dynamodb:PutItem
+              - dynamodb:UpdateItem
+              - dynamodb:DeleteItem
+              - dynamodb:Query
+              - dynamodb:BatchGetItem
+              - dynamodb:BatchWriteItem
+              - dynamodb:ConditionCheckItem
+            Resource:
+              - Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-*-${Stage}
+              - Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-*-${Stage}/index/gsi1
+
+  # ---------------------------------------------------------------- CloudFormation role
+  CloudFormationRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName:
+        Fn::Sub: family-hub-${Stage}-cloudformation-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: cloudformation.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: deploy-family-hub-app
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: SamTransform
+                Effect: Allow
+                Action: [cloudformation:CreateChangeSet]
+                Resource:
+                  Fn::Sub: arn:${AWS::Partition}:cloudformation:${AWS::Region}:aws:transform/Serverless-2016-10-31
+              - Sid: ReadPackagedCode
+                Effect: Allow
+                Action: [s3:GetObject, s3:GetObjectVersion]
+                Resource:
+                  Fn::Sub: ${ArtifactBucket.Arn}/family-hub-${Stage}/*
+              - Sid: Functions
+                Effect: Allow
+                Action:
+                  - lambda:CreateFunction
+                  - lambda:DeleteFunction
+                  - lambda:GetFunction
+                  - lambda:GetFunctionConfiguration
+                  - lambda:UpdateFunctionCode
+                  - lambda:UpdateFunctionConfiguration
+                  - lambda:AddPermission
+                  - lambda:RemovePermission
+                  - lambda:TagResource
+                  - lambda:UntagResource
+                  - lambda:ListTags
+                  - lambda:ListVersionsByFunction
+                  - lambda:GetPolicy
+                  - lambda:GetFunctionCodeSigningConfig
+                  - lambda:GetRuntimeManagementConfig
+                  - lambda:PutRuntimeManagementConfig
+                Resource:
+                  Fn::Sub: arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:family-hub-*
+              - Sid: RolesOnlyWithBoundary
+                Effect: Allow
+                Action: [iam:CreateRole, iam:PutRolePolicy, iam:DeleteRolePolicy, iam:PutRolePermissionsBoundary]
+                Resource:
+                  Fn::Sub: arn:${AWS::Partition}:iam::${AWS::AccountId}:role/family-hub-*-${Stage}-role
+                Condition:
+                  StringEquals:
+                    iam:PermissionsBoundary: { Ref: AppPermissionsBoundary }
+              - Sid: RolesManage
+                Effect: Allow
+                Action:
+                  - iam:GetRole
+                  - iam:GetRolePolicy
+                  - iam:DeleteRole
+                  - iam:TagRole
+                  - iam:UntagRole
+                  - iam:ListRoleTags
+                  - iam:ListRolePolicies
+                  - iam:ListAttachedRolePolicies
+                  - iam:UpdateAssumeRolePolicy
+                Resource:
+                  Fn::Sub: arn:${AWS::Partition}:iam::${AWS::AccountId}:role/family-hub-*-${Stage}-role
+              - Sid: PassRolesToLambda
+                Effect: Allow
+                Action: [iam:PassRole]
+                Resource:
+                  Fn::Sub: arn:${AWS::Partition}:iam::${AWS::AccountId}:role/family-hub-*-${Stage}-role
+                Condition:
+                  StringEquals: { iam:PassedToService: lambda.amazonaws.com }
+              - Sid: Tables
+                Effect: Allow
+                Action:
+                  - dynamodb:CreateTable
+                  - dynamodb:DescribeTable
+                  - dynamodb:UpdateTable
+                  - dynamodb:DescribeTimeToLive
+                  - dynamodb:UpdateTimeToLive
+                  - dynamodb:DescribeContinuousBackups
+                  - dynamodb:UpdateContinuousBackups
+                  - dynamodb:TagResource
+                  - dynamodb:UntagResource
+                  - dynamodb:ListTagsOfResource
+                  - dynamodb:DescribeKinesisStreamingDestination
+                  - dynamodb:DescribeContributorInsights
+                Resource:
+                  Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-*-${Stage}
+              - Sid: LogGroups
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:DeleteLogGroup
+                  - logs:PutRetentionPolicy
+                  - logs:DeleteRetentionPolicy
+                  - logs:TagResource
+                  - logs:UntagResource
+                  - logs:ListTagsForResource
+                Resource:
+                  Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-*
+              - Sid: DescribeLogGroups
+                Effect: Allow
+                Action: [logs:DescribeLogGroups]
+                Resource:
+                  Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:*
+              - Sid: HttpApi
+                Effect: Allow
+                Action: [apigateway:GET, apigateway:POST, apigateway:PUT, apigateway:PATCH, apigateway:DELETE, apigateway:TagResource]
+                Resource:
+                  - Fn::Sub: arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis
+                  - Fn::Sub: arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis/*
+                  - Fn::Sub: arn:${AWS::Partition}:apigateway:${AWS::Region}::/tags/*
+
+  # ---------------------------------------------------------------- CodeBuild
+  BuildRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName:
+        Fn::Sub: family-hub-${Stage}-codebuild-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: codebuild.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { aws:SourceAccount: { Ref: AWS::AccountId } }
+      Policies:
+        - PolicyName: build
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: BuildLogs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource:
+                  Fn::Sub: ${BuildLogGroup.Arn}
+              - Sid: Artifacts
+                Effect: Allow
+                Action: [s3:GetObject, s3:GetObjectVersion, s3:PutObject]
+                Resource:
+                  Fn::Sub: ${ArtifactBucket.Arn}/family-hub-${Stage}/*
+              - Sid: ListArtifactPrefix
+                Effect: Allow
+                Action: [s3:ListBucket]
+                Resource:
+                  Fn::GetAtt: [ArtifactBucket, Arn]
+                Condition:
+                  StringLike: { s3:prefix: { Fn::Sub: "family-hub-${Stage}/*" } }
+
+  BuildProject:
+    Type: AWS::CodeBuild::Project
+    Properties:
+      Name:
+        Fn::Sub: family-hub-${Stage}
+      ServiceRole:
+        Fn::GetAtt: [BuildRole, Arn]
+      Artifacts: { Type: CODEPIPELINE }
+      Source: { Type: CODEPIPELINE, BuildSpec: buildspec.yml }
+      TimeoutInMinutes: 20
+      Environment:
+        Type: ARM_CONTAINER
+        ComputeType: BUILD_GENERAL1_SMALL
+        Image: aws/codebuild/amazonlinux-aarch64-standard:3.0
+        EnvironmentVariables:
+          - Name: ARTIFACT_BUCKET
+            Value: { Ref: ArtifactBucket }
+          - Name: ARTIFACT_PREFIX
+            Value:
+              Fn::Sub: family-hub-${Stage}/sam
+      LogsConfig:
+        CloudWatchLogs:
+          Status: ENABLED
+          GroupName: { Ref: BuildLogGroup }
+
+  # ---------------------------------------------------------------- Pipeline
+  PipelineRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName:
+        Fn::Sub: family-hub-${Stage}-codepipeline-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: codepipeline.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: pipeline
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: Artifacts
+                Effect: Allow
+                Action: [s3:GetObject, s3:GetObjectVersion, s3:PutObject]
+                Resource:
+                  Fn::Sub: ${ArtifactBucket.Arn}/family-hub-${Stage}/*
+              - Sid: ArtifactBucket
+                Effect: Allow
+                Action: [s3:GetBucketVersioning, s3:GetBucketLocation]
+                Resource:
+                  Fn::GetAtt: [ArtifactBucket, Arn]
+              - Sid: Source
+                Effect: Allow
+                Action:
+                  - codecommit:GetBranch
+                  - codecommit:GetCommit
+                  - codecommit:GetRepository
+                  - codecommit:UploadArchive
+                  - codecommit:GetUploadArchiveStatus
+                  - codecommit:CancelUploadArchive
+                Resource:
+                  Fn::Sub: arn:${AWS::Partition}:codecommit:${AWS::Region}:${AWS::AccountId}:${RepositoryName}
+              - Sid: Build
+                Effect: Allow
+                Action: [codebuild:StartBuild, codebuild:BatchGetBuilds]
+                Resource:
+                  Fn::GetAtt: [BuildProject, Arn]
+              - Sid: Deploy
+                Effect: Allow
+                Action:
+                  - cloudformation:CreateChangeSet
+                  - cloudformation:DescribeChangeSet
+                  - cloudformation:ExecuteChangeSet
+                  - cloudformation:DeleteChangeSet
+                  - cloudformation:DescribeStacks
+                Resource:
+                  Fn::Sub: arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/family-hub-${Stage}/*
+              - Sid: SamTransform
+                Effect: Allow
+                Action: [cloudformation:CreateChangeSet]
+                Resource:
+                  Fn::Sub: arn:${AWS::Partition}:cloudformation:${AWS::Region}:aws:transform/Serverless-2016-10-31
+              - Sid: PassCloudFormationRole
+                Effect: Allow
+                Action: [iam:PassRole]
+                Resource:
+                  Fn::GetAtt: [CloudFormationRole, Arn]
+                Condition:
+                  StringEquals: { iam:PassedToService: cloudformation.amazonaws.com }
+              - Fn::If:
+                  - HasEmail
+                  - Sid: NotifyApprover
+                    Effect: Allow
+                    Action: [sns:Publish]
+                    Resource: { Ref: NotificationTopic }
+                  - Ref: AWS::NoValue
+
+  Pipeline:
+    Type: AWS::CodePipeline::Pipeline
+    Properties:
+      Name:
+        Fn::Sub: family-hub-${Stage}
+      PipelineType: V2
+      ExecutionMode: SUPERSEDED
+      RoleArn:
+        Fn::GetAtt: [PipelineRole, Arn]
+      ArtifactStore:
+        Type: S3
+        Location: { Ref: ArtifactBucket }
+      Stages:
+        - Name: Source
+          Actions:
+            - Name: CodeCommit
+              ActionTypeId: { Category: Source, Owner: AWS, Provider: CodeCommit, Version: "1" }
+              Configuration:
+                RepositoryName: { Ref: RepositoryName }
+                BranchName: { Ref: BranchName }
+                PollForSourceChanges: false
+                OutputArtifactFormat: CODE_ZIP
+              OutputArtifacts: [{ Name: Source }]
+        - Name: Build
+          Actions:
+            - Name: TestAndPackage
+              ActionTypeId: { Category: Build, Owner: AWS, Provider: CodeBuild, Version: "1" }
+              Configuration:
+                ProjectName: { Ref: BuildProject }
+              InputArtifacts: [{ Name: Source }]
+              OutputArtifacts: [{ Name: Packaged }]
+        - Name: Deploy
+          Actions:
+            - Name: CreateChangeSet
+              RunOrder: 1
+              ActionTypeId: { Category: Deploy, Owner: AWS, Provider: CloudFormation, Version: "1" }
+              InputArtifacts: [{ Name: Packaged }]
+              Configuration:
+                ActionMode: CHANGE_SET_REPLACE
+                StackName:
+                  Fn::Sub: family-hub-${Stage}
+                ChangeSetName:
+                  Fn::Sub: family-hub-${Stage}-changeset
+                TemplatePath: Packaged::packaged.yaml
+                Capabilities: CAPABILITY_IAM,CAPABILITY_NAMED_IAM,CAPABILITY_AUTO_EXPAND
+                RoleArn:
+                  Fn::GetAtt: [CloudFormationRole, Arn]
+                ParameterOverrides:
+                  Fn::Sub: '{"Stage":"${Stage}","PermissionsBoundaryArn":"${AppPermissionsBoundary}"}'
+            - Fn::If:
+                - NeedsApproval
+                - Name: ReviewChangeSet
+                  RunOrder: 2
+                  ActionTypeId: { Category: Approval, Owner: AWS, Provider: Manual, Version: "1" }
+                  Configuration:
+                    Fn::If:
+                      - HasEmail
+                      - NotificationArn: { Ref: NotificationTopic }
+                        CustomData: Xem change set family-hub stack trong CloudFormation rồi duyệt.
+                      - CustomData: Xem change set family-hub stack trong CloudFormation rồi duyệt.
+                - Ref: AWS::NoValue
+            - Name: ExecuteChangeSet
+              RunOrder: 3
+              ActionTypeId: { Category: Deploy, Owner: AWS, Provider: CloudFormation, Version: "1" }
+              Configuration:
+                ActionMode: CHANGE_SET_EXECUTE
+                StackName:
+                  Fn::Sub: family-hub-${Stage}
+                ChangeSetName:
+                  Fn::Sub: family-hub-${Stage}-changeset
+
+  # Push to the release branch starts the pipeline (no polling).
+  TriggerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName:
+        Fn::Sub: family-hub-${Stage}-pipeline-trigger-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: events.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: start-pipeline
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [codepipeline:StartPipelineExecution]
+                Resource:
+                  Fn::Sub: arn:${AWS::Partition}:codepipeline:${AWS::Region}:${AWS::AccountId}:${Pipeline}
+
+  TriggerRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name:
+        Fn::Sub: family-hub-${Stage}-release-push
+      EventPattern:
+        source: [aws.codecommit]
+        detail-type: [CodeCommit Repository State Change]
+        resources:
+          - Fn::Sub: arn:${AWS::Partition}:codecommit:${AWS::Region}:${AWS::AccountId}:${RepositoryName}
+        detail:
+          event: [referenceCreated, referenceUpdated]
+          referenceType: [branch]
+          referenceName: [{ Ref: BranchName }]
+      Targets:
+        - Id: pipeline
+          Arn:
+            Fn::Sub: arn:${AWS::Partition}:codepipeline:${AWS::Region}:${AWS::AccountId}:${Pipeline}
+          RoleArn:
+            Fn::GetAtt: [TriggerRole, Arn]
+
+  # ---------------------------------------------------------------- Notifications (optional)
+  NotificationTopic:
+    Type: AWS::SNS::Topic
+    Condition: HasEmail
+    Properties:
+      TopicName:
+        Fn::Sub: family-hub-${Stage}-pipeline
+      Subscription:
+        - Protocol: email
+          Endpoint: { Ref: NotificationEmail }
+
+  NotificationTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Condition: HasEmail
+    Properties:
+      Topics: [{ Ref: NotificationTopic }]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: CodeStarNotifications
+            Effect: Allow
+            Principal: { Service: codestar-notifications.amazonaws.com }
+            Action: sns:Publish
+            Resource: { Ref: NotificationTopic }
+            Condition:
+              StringEquals: { aws:SourceAccount: { Ref: AWS::AccountId } }
+
+  PipelineFailureNotification:
+    Type: AWS::CodeStarNotifications::NotificationRule
+    Condition: HasEmail
+    Properties:
+      Name:
+        Fn::Sub: family-hub-${Stage}-pipeline-failed
+      DetailType: BASIC
+      Resource:
+        Fn::Sub: arn:${AWS::Partition}:codepipeline:${AWS::Region}:${AWS::AccountId}:${Pipeline}
+      EventTypeIds:
+        - codepipeline-pipeline-pipeline-execution-failed
+      Targets:
+        - TargetType: SNS
+          TargetAddress: { Ref: NotificationTopic }
+
+Outputs:
+  PipelineName:
+    Value: { Ref: Pipeline }
+  ArtifactBucketName:
+    Value: { Ref: ArtifactBucket }
+  AppPermissionsBoundaryArn:
+    Value: { Ref: AppPermissionsBoundary }

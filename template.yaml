@@ -1,0 +1,420 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >-
+  family-hub application stack: HTTP API + Lambda authorizer, 4 Go Lambdas, 4 DynamoDB tables.
+  Deployed only by the pipeline (pipeline.yaml). Account and region come from the deploy context.
+  Intrinsic functions use the long form (Ref / Fn::Sub) so tests can parse this file as plain YAML.
+
+Parameters:
+  Stage:
+    Type: String
+    AllowedValues: [prod, stg]
+    Default: prod
+  PermissionsBoundaryArn:
+    Type: String
+    Description: Managed policy created by pipeline.yaml; caps every role in this stack.
+    AllowedPattern: "^arn:aws[a-z-]*:iam::[0-9]{12}:policy/family-hub-.+$"
+  LogLevel:
+    Type: String
+    AllowedValues: [debug, info, warn, error]
+    Default: info
+
+Globals:
+  Function:
+    Runtime: provided.al2023
+    Architectures: [arm64]
+    Handler: bootstrap
+    CodeUri: .
+    MemorySize: 256
+    Timeout: 10
+
+Resources:
+  # ---------------------------------------------------------------- API Gateway
+  IngressApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      Name: family-hub-ingress-apigw
+      StageName:
+        Ref: Stage
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 50
+        ThrottlingRateLimit: 20
+      Auth:
+        DefaultAuthorizer: UserAuthorizer
+        Authorizers:
+          UserAuthorizer:
+            FunctionArn:
+              Fn::GetAtt: [UserAuthorizerFunction, Arn]
+            AuthorizerPayloadFormatVersion: "2.0"
+            EnableSimpleResponses: true
+            EnableFunctionDefaultPermissions: true
+            Identity:
+              Headers: [Authorization]
+              ReauthorizeEvery: 300
+
+  # ---------------------------------------------------------------- DynamoDB
+  # Keys and access patterns: docs/BACKEND_BRIEF.md. On-demand, KMS (AWS managed key
+  # aws/dynamodb), PITR, deletion protection, retained on stack delete (S6).
+  UserTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName:
+        Fn::Sub: family-hub-user-${Stage}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: pk, AttributeType: S }
+        - { AttributeName: sk, AttributeType: S }
+      KeySchema:
+        - { AttributeName: pk, KeyType: HASH }
+        - { AttributeName: sk, KeyType: RANGE }
+      SSESpecification: { SSEEnabled: true, SSEType: KMS }
+      PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
+      DeletionProtectionEnabled: true
+      TimeToLiveSpecification: { AttributeName: expiresAt, Enabled: true }
+
+  UserPersonalityTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName:
+        Fn::Sub: family-hub-user-personality-${Stage}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: pk, AttributeType: S }
+        - { AttributeName: sk, AttributeType: S }
+        - { AttributeName: gsi1pk, AttributeType: S }
+        - { AttributeName: gsi1sk, AttributeType: S }
+      KeySchema:
+        - { AttributeName: pk, KeyType: HASH }
+        - { AttributeName: sk, KeyType: RANGE }
+      GlobalSecondaryIndexes:
+        - IndexName: gsi1
+          KeySchema:
+            - { AttributeName: gsi1pk, KeyType: HASH }
+            - { AttributeName: gsi1sk, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+      SSESpecification: { SSEEnabled: true, SSEType: KMS }
+      PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
+      DeletionProtectionEnabled: true
+      TimeToLiveSpecification: { AttributeName: expiresAt, Enabled: true }
+
+  UserFamilyTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName:
+        Fn::Sub: family-hub-user-family-${Stage}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: pk, AttributeType: S }
+        - { AttributeName: sk, AttributeType: S }
+        - { AttributeName: gsi1pk, AttributeType: S }
+        - { AttributeName: gsi1sk, AttributeType: S }
+      KeySchema:
+        - { AttributeName: pk, KeyType: HASH }
+        - { AttributeName: sk, KeyType: RANGE }
+      GlobalSecondaryIndexes:
+        - IndexName: gsi1
+          KeySchema:
+            - { AttributeName: gsi1pk, KeyType: HASH }
+            - { AttributeName: gsi1sk, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+      SSESpecification: { SSEEnabled: true, SSEType: KMS }
+      PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
+      DeletionProtectionEnabled: true
+      TimeToLiveSpecification: { AttributeName: expiresAt, Enabled: true }
+
+  # Created EMPTY. Di writes the values (docs/CONFIG_REQUESTS.md). No TTL: config never expires.
+  ProductConfigTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName:
+        Fn::Sub: family-hub-product-config-${Stage}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: pk, AttributeType: S }
+        - { AttributeName: sk, AttributeType: S }
+      KeySchema:
+        - { AttributeName: pk, KeyType: HASH }
+        - { AttributeName: sk, KeyType: RANGE }
+      SSESpecification: { SSEEnabled: true, SSEType: KMS }
+      PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
+      DeletionProtectionEnabled: true
+
+  # ---------------------------------------------------------------- Logs (S8: 30 days)
+  UserLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: /aws/lambda/family-hub-user, RetentionInDays: 30 }
+  UserAuthorizerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: /aws/lambda/family-hub-user-authorizer, RetentionInDays: 30 }
+  UserPersonalityLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: /aws/lambda/family-hub-user-personality, RetentionInDays: 30 }
+  UserFamilyLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: /aws/lambda/family-hub-user-family, RetentionInDays: 30 }
+
+  # ---------------------------------------------------------------- IAM (S5: one role per Lambda)
+  UserRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName:
+        Fn::Sub: family-hub-user-${Stage}-role
+      PermissionsBoundary:
+        Ref: PermissionsBoundaryArn
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - { Effect: Allow, Principal: { Service: lambda.amazonaws.com }, Action: sts:AssumeRole }
+      Policies:
+        - PolicyName: least-privilege
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: WriteOwnLogs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource:
+                  Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user:log-stream:*
+              - Sid: ReadProductConfig
+                Effect: Allow
+                Action: [dynamodb:Query]
+                Resource:
+                  Fn::GetAtt: [ProductConfigTable, Arn]
+              # BE-03 adds item access on UserTable when login is implemented.
+
+  UserAuthorizerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName:
+        Fn::Sub: family-hub-user-authorizer-${Stage}-role
+      PermissionsBoundary:
+        Ref: PermissionsBoundaryArn
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - { Effect: Allow, Principal: { Service: lambda.amazonaws.com }, Action: sts:AssumeRole }
+      Policies:
+        - PolicyName: least-privilege
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: WriteOwnLogs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource:
+                  Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user-authorizer:log-stream:*
+
+  UserPersonalityRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName:
+        Fn::Sub: family-hub-user-personality-${Stage}-role
+      PermissionsBoundary:
+        Ref: PermissionsBoundaryArn
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - { Effect: Allow, Principal: { Service: lambda.amazonaws.com }, Action: sts:AssumeRole }
+      Policies:
+        - PolicyName: least-privilege
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: WriteOwnLogs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource:
+                  Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user-personality:log-stream:*
+              - Sid: OwnTableItems
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:DeleteItem, dynamodb:Query]
+                Resource:
+                  Fn::GetAtt: [UserPersonalityTable, Arn]
+              - Sid: ReadProductConfig
+                Effect: Allow
+                Action: [dynamodb:Query]
+                Resource:
+                  Fn::GetAtt: [ProductConfigTable, Arn]
+
+  UserFamilyRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName:
+        Fn::Sub: family-hub-user-family-${Stage}-role
+      PermissionsBoundary:
+        Ref: PermissionsBoundaryArn
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - { Effect: Allow, Principal: { Service: lambda.amazonaws.com }, Action: sts:AssumeRole }
+      Policies:
+        - PolicyName: least-privilege
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: WriteOwnLogs
+                Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource:
+                  Fn::Sub: arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/family-hub-user-family:log-stream:*
+              - Sid: OwnTableItems
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:DeleteItem, dynamodb:Query]
+                Resource:
+                  Fn::GetAtt: [UserFamilyTable, Arn]
+              - Sid: ReadProductConfig
+                Effect: Allow
+                Action: [dynamodb:Query]
+                Resource:
+                  Fn::GetAtt: [ProductConfigTable, Arn]
+
+  # ---------------------------------------------------------------- Lambdas
+  UserFunction:
+    Type: AWS::Serverless::Function
+    Metadata: { BuildMethod: makefile }
+    Properties:
+      FunctionName: family-hub-user
+      Role:
+        Fn::GetAtt: [UserRole, Arn]
+      LoggingConfig:
+        LogGroup:
+          Ref: UserLogGroup
+      Environment:
+        Variables:
+          STAGE:
+            Ref: Stage
+          LOG_LEVEL:
+            Ref: LogLevel
+          TABLE_NAME:
+            Ref: UserTable
+          CONFIG_TABLE_NAME:
+            Ref: ProductConfigTable
+      Events:
+        Login:
+          Type: HttpApi
+          Properties:
+            ApiId: { Ref: IngressApi }
+            Method: POST
+            Path: /v1/auth/login
+            Auth: { Authorizer: NONE }
+        Refresh:
+          Type: HttpApi
+          Properties:
+            ApiId: { Ref: IngressApi }
+            Method: POST
+            Path: /v1/auth/refresh
+            Auth: { Authorizer: NONE }
+        GetConfig:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: GET, Path: /v1/config }
+
+  UserAuthorizerFunction:
+    Type: AWS::Serverless::Function
+    Metadata: { BuildMethod: makefile }
+    Properties:
+      FunctionName: family-hub-user-authorizer
+      Role:
+        Fn::GetAtt: [UserAuthorizerRole, Arn]
+      LoggingConfig:
+        LogGroup:
+          Ref: UserAuthorizerLogGroup
+      Environment:
+        Variables:
+          STAGE:
+            Ref: Stage
+          LOG_LEVEL:
+            Ref: LogLevel
+
+  UserPersonalityFunction:
+    Type: AWS::Serverless::Function
+    Metadata: { BuildMethod: makefile }
+    Properties:
+      FunctionName: family-hub-user-personality
+      Role:
+        Fn::GetAtt: [UserPersonalityRole, Arn]
+      LoggingConfig:
+        LogGroup:
+          Ref: UserPersonalityLogGroup
+      Environment:
+        Variables:
+          STAGE:
+            Ref: Stage
+          LOG_LEVEL:
+            Ref: LogLevel
+          TABLE_NAME:
+            Ref: UserPersonalityTable
+          CONFIG_TABLE_NAME:
+            Ref: ProductConfigTable
+      Events:
+        ListTopics:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: GET, Path: /v1/topics }
+        CreateTopic:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: POST, Path: /v1/topics }
+        ListTopicNotes:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: GET, Path: "/v1/topics/{id}/notes" }
+        CreateNote:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: POST, Path: "/v1/topics/{id}/notes" }
+        GetNote:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: GET, Path: "/v1/notes/{id}" }
+        UpdateNote:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: PUT, Path: "/v1/notes/{id}" }
+        DeleteNote:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: DELETE, Path: "/v1/notes/{id}" }
+        CreateCard:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: POST, Path: "/v1/notes/{id}/cards" }
+        ListTopicCards:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: GET, Path: "/v1/topics/{id}/cards" }
+        UpdateCard:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: PUT, Path: "/v1/cards/{id}" }
+        DeleteCard:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: DELETE, Path: "/v1/cards/{id}" }
+
+  # No routes yet (sprint 4+); deployed so the skeleton, role and table are in place.
+  UserFamilyFunction:
+    Type: AWS::Serverless::Function
+    Metadata: { BuildMethod: makefile }
+    Properties:
+      FunctionName: family-hub-user-family
+      Role:
+        Fn::GetAtt: [UserFamilyRole, Arn]
+      LoggingConfig:
+        LogGroup:
+          Ref: UserFamilyLogGroup
+      Environment:
+        Variables:
+          STAGE:
+            Ref: Stage
+          LOG_LEVEL:
+            Ref: LogLevel
+          TABLE_NAME:
+            Ref: UserFamilyTable
+          CONFIG_TABLE_NAME:
+            Ref: ProductConfigTable
+
+Outputs:
+  ApiUrl:
+    Description: Base URL for the app (append /v1/...)
+    Value:
+      Fn::Sub: https://${IngressApi}.execute-api.${AWS::Region}.amazonaws.com/${Stage}
+  ProductConfigTableName:
+    Value:
+      Ref: ProductConfigTable
