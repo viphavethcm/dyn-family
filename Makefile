@@ -1,13 +1,19 @@
 # family-hub backend. `make ci` is exactly what CodeBuild runs before packaging.
 GO          ?= go
+# Use exactly the toolchain pinned in go.mod everywhere (laptop, CodeBuild, sam build), so the
+# binaries and govulncheck results do not depend on whichever Go the build image ships.
+export GOTOOLCHAIN := $(shell awk '/^toolchain /{print $$2}' go.mod)
 GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@v1.10.0
 GITLEAKS    := github.com/zricethezav/gitleaks/v8@v8.30.1
 LAMBDA_ENV  := GOOS=linux GOARCH=arm64 CGO_ENABLED=0
 LAMBDA_FLAGS := -trimpath -tags lambda.norpc -ldflags="-s -w"
 
-.PHONY: ci fmt-check vet test vuln secrets build clean
+.PHONY: ci fmt-check vet test vuln secrets build clean go-version
 
 ci: fmt-check vet test vuln secrets
+
+go-version:
+	$(GO) version
 
 fmt-check:
 	@out="$$(gofmt -l .)"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi

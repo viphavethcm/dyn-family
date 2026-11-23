@@ -5,13 +5,12 @@ version: 0.2
 
 env:
   variables:
-    GOTOOLCHAIN: auto
     GOFLAGS: -mod=readonly
 
 phases:
   install:
     commands:
-      - go version
+      - make go-version
       - sam --version || pip3 install --quiet "aws-sam-cli==1.*"
   pre_build:
     commands:
