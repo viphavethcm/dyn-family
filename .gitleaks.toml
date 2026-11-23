@@ -1,0 +1,21 @@
+# gitleaks config: default rules + stricter checks for AWS and Apple keys (S1).
+title = "family-hub gitleaks"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "apns-p8-private-key"
+description = "APNs .p8 private key"
+regex = '''-----BEGIN PRIVATE KEY-----'''
+keywords = ["begin private key"]
+
+[[rules]]
+id = "aws-account-arn-hardcoded"
+description = "Hardcoded 12-digit AWS account id inside an ARN (use AWS::AccountId instead, S4)"
+regex = '''arn:aws[a-z-]*:[a-z0-9-]+:[a-z0-9-]*:[0-9]{12}:'''
+keywords = ["arn:aws"]
+
+[allowlist]
+description = "Fake values used only by tests"
+paths = ['''(^|/)testdata/''']

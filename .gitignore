@@ -1,62 +1,28 @@
-HELP.md
-.gradle
-build/
-!gradle/wrapper/gradle-wrapper.jar
-!**/src/main/**/build/
-!**/src/test/**/build/
-
-### STS ###
-.apt_generated
-.classpath
-.factorypath
-.project
-.settings
-.springBeans
-.sts4-cache
-bin/
-!**/src/main/**/bin/
-!**/src/test/**/bin/
-
-### IntelliJ IDEA ###
-.idea
-*.iws
-*.iml
-*.ipr
-out/
-!**/src/main/**/out/
-!**/src/test/**/out/
-
-### NetBeans ###
-/nbproject/private/
-/nbbuild/
-/dist/
-/nbdist/
-/.nb-gradle/
-
-### VS Code ###
+# OS / IDE
+.DS_Store
+.idea/
 .vscode/
+*.swp
 
-### Local config & secrets ###
-.mcp.json
+# Build output
+/bin/
+/dist/
+/.aws-sam/
+packaged.yaml
+coverage.out
+*.test
+
+# Local agent / prompt files (not part of the product)
+prompt.Md
+.claude/
+
+# Secrets must never be committed (S1). Keep these patterns even if unused.
 .env
 .env.*
-*.local
-application-local.properties
-application-local.yml
-application-local.yaml
-application-secret.properties
-src/main/resources/application-local.*
-secrets.properties
 *.pem
 *.key
+*.p8
 *.p12
 *.jks
-*.keystore
-
-### Logs ###
-*.log
-logs/
-
-### OS files ###
-.DS_Store
-Thumbs.db
+samconfig.toml
+credentials
