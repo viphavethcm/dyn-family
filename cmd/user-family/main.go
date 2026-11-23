@@ -22,6 +22,6 @@ func main() {
 		Clock: rt.Clock,
 		TTL:   rt.Config.IdempotencyTTL,
 		Log:   rt.Log,
-	}).Register(r)
+	}, rt.Config).Register(r)
 	lambda.Start(web.Lambda(r, app.MustEnv(rt.Log, "STAGE")))
 }

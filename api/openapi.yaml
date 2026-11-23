@@ -49,6 +49,8 @@ tags:
     description: Ghi chú (BE-05)
   - name: cards
     description: Flashcard (BE-06, BE-10)
+  - name: dashboard
+    description: Phòng khách — câu động lực (BE-12), sự kiện và nhắc trong app (BE-11)
 
 paths:
   /v1/auth/login:
@@ -520,6 +522,171 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '500': { $ref: '#/components/responses/InternalError' }
 
+  /v1/quotes:
+    get:
+      tags: [dashboard]
+      operationId: listQuotes
+      summary: Bộ câu động lực (cả bộ, để lưu offline)
+      description: |
+        Trả toàn bộ câu (ít nhất 30). App lưu cả bộ trên máy và tự chọn câu mỗi lần mở, không trùng hai lần liên tiếp
+        (DASH-1.1, DASH-1.2). `version` đổi khi bộ câu đổi: app chỉ tải lại khi khác bản đang có.
+      x-ticket: BE-12
+      x-uac: [DASH-1.1, DASH-1.2]
+      responses:
+        '200':
+          description: Bộ câu
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/QuoteList' }
+              example:
+                version: 3f9a1c2b7d4e
+                items:
+                  - { id: q01, text: "Tiến mỗi ngày một chút. Một năm sau, bạn sẽ không nhận ra mình." }
+                  - { id: q07, text: "Ba mươi phút mỗi ngày, bền hơn hứng khởi một tuần." }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /v1/events:
+    get:
+      tags: [dashboard]
+      operationId: listEvents
+      summary: Sự kiện theo tháng hoặc từ một ngày (đã mở rộng lặp hằng năm)
+      description: |
+        `month=YYYY-MM` trả cả tháng (lịch, DASH-3.1). Hoặc `from=YYYY-MM-DD` + `days` (1–62, mặc định 30).
+        Không tham số: hôm nay và 30 ngày tới (DASH-3.5). Sự kiện hằng năm hiện mỗi năm cùng ngày tháng;
+        29/2 hiện vào 28/2 ở năm không nhuận (DASH-5.2). `daysUntil` tính theo ngày Việt Nam.
+      x-ticket: BE-11
+      x-uac: [DASH-3.1, DASH-3.4, DASH-3.5, DASH-5.2]
+      parameters:
+        - { name: month, in: query, required: false, schema: { type: string, pattern: '^\d{4}-\d{2}$' }, example: "2026-11" }
+        - { name: from, in: query, required: false, schema: { type: string, format: date } }
+        - { name: days, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 62, default: 30 } }
+      responses:
+        '200':
+          description: Các lần xuất hiện, sắp theo ngày rồi giờ
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OccurrenceList' }
+              example:
+                from: "2026-11-01"
+                to: "2026-11-30"
+                items:
+                  - { eventId: 6b1f0c3e-2a4d-4e5f-8a9b-0c1d2e3f4a5b, name: "Ba khám định kỳ", date: "2026-11-03", yearly: false, remind: true, daysUntil: -19 }
+                  - { eventId: 9c8b7a6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d, name: "Sinh nhật mẹ", date: "2026-11-22", yearly: true, remind: true, daysUntil: 0 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      tags: [dashboard]
+      operationId: createEvent
+      summary: Tạo sự kiện gia đình
+      description: |
+        Cả nhà cùng thấy. `id` do app sinh (tạo được khi offline); gửi lại cùng `Idempotency-Key` không tạo trùng (DASH-3.3).
+        `remind` bật thì sự kiện hiện trong nhắc của `/home/today` từ 08:00 ngày đó (DASH-4.1).
+      x-ticket: BE-11
+      x-uac: [DASH-3.2, DASH-3.3, DASH-5.2]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateEventRequest' }
+            example: { id: 9c8b7a6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d, name: "Sinh nhật mẹ", date: "1965-11-22", yearly: true, remind: true }
+      responses:
+        '201':
+          description: Đã tạo
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Event' }
+              examples:
+                event: { $ref: '#/components/examples/event' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/IdempotencyKeyReused' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /v1/events/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    put:
+      tags: [dashboard]
+      operationId: updateEvent
+      summary: Sửa sự kiện (áp dụng cả chuỗi lặp)
+      description: Gửi `version` đang có. Lệch thì `409 VERSION_CONFLICT` kèm `current` (DASH-5.3).
+      x-ticket: BE-11
+      x-uac: [DASH-5.3]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateEventRequest' }
+            example: { version: 1, name: "Sinh nhật mẹ", date: "1965-11-22", yearly: true, remind: false }
+      responses:
+        '200':
+          description: Đã lưu
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Event' }
+              examples:
+                event: { $ref: '#/components/examples/event' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Lệch phiên bản
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EventVersionConflictError' }
+        '422': { $ref: '#/components/responses/IdempotencyKeyReused' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      tags: [dashboard]
+      operationId: deleteEvent
+      summary: Xoá sự kiện (cả chuỗi lặp)
+      x-ticket: BE-11
+      x-uac: [DASH-5.3]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      responses:
+        '204': { description: "Đã xoá" }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /v1/home/today:
+    get:
+      tags: [dashboard]
+      operationId: homeToday
+      summary: Nhắc trong app hôm nay và sự kiện gần nhất
+      description: |
+        `reminders`: sự kiện có bật nhắc của hôm nay, chỉ từ 08:00 giờ Việt Nam tới hết ngày, cho mọi thành viên
+        (DASH-4.1, DASH-4.2). `next`: lần xuất hiện gần nhất từ hôm nay trở đi, kèm `daysUntil` (DASH-3.4); null nếu chưa có.
+      x-ticket: BE-11
+      x-uac: [DASH-3.4, DASH-4.1, DASH-4.2]
+      responses:
+        '200':
+          description: Hôm nay
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HomeToday' }
+              example:
+                date: "2026-11-22"
+                reminders:
+                  - { eventId: 9c8b7a6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d, name: "Sinh nhật mẹ", date: "2026-11-22", yearly: true, remind: true, daysUntil: 0 }
+                next: { eventId: 9c8b7a6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d, name: "Sinh nhật mẹ", date: "2026-11-22", yearly: true, remind: true, daysUntil: 0 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -860,7 +1027,107 @@ components:
           items: { $ref: '#/components/schemas/CardGroup' }
         nextCursor: { type: string, nullable: true }
 
+    Quote:
+      type: object
+      required: [id, text]
+      properties:
+        id: { type: string }
+        text: { type: string }
+    QuoteList:
+      type: object
+      required: [items, version]
+      properties:
+        items:
+          type: array
+          minItems: 1
+          items: { $ref: '#/components/schemas/Quote' }
+        version: { type: string }
+
+    Event:
+      type: object
+      required: [id, name, date, yearly, remind, version, createdAt, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 60 }
+        date: { type: string, format: date, description: "Ngày đầu tiên (giờ Việt Nam); lặp hằng năm thì là ngày gốc" }
+        time: { type: string, pattern: '^([01]\d|2[0-3]):[0-5]\d$', description: "Giờ HH:mm, tuỳ chọn" }
+        yearly: { type: boolean }
+        remind: { type: boolean, description: "Nhắc trong app từ 08:00 ngày đó" }
+        version: { type: integer, minimum: 1 }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    CreateEventRequest:
+      type: object
+      required: [id, name, date]
+      additionalProperties: false
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 60 }
+        date: { type: string, format: date }
+        time: { type: string, pattern: '^([01]\d|2[0-3]):[0-5]\d$' }
+        yearly: { type: boolean, default: false }
+        remind: { type: boolean, default: false }
+    UpdateEventRequest:
+      type: object
+      required: [version, name, date]
+      additionalProperties: false
+      properties:
+        version: { type: integer, minimum: 1 }
+        name: { type: string, minLength: 1, maxLength: 60 }
+        date: { type: string, format: date }
+        time: { type: string, pattern: '^([01]\d|2[0-3]):[0-5]\d$' }
+        yearly: { type: boolean, default: false }
+        remind: { type: boolean, default: false }
+    EventVersionConflictError:
+      allOf:
+        - $ref: '#/components/schemas/Error'
+        - type: object
+          properties:
+            current: { $ref: '#/components/schemas/Event' }
+    Occurrence:
+      type: object
+      required: [eventId, name, date, yearly, remind, daysUntil]
+      properties:
+        eventId: { type: string, format: uuid }
+        name: { type: string }
+        date: { type: string, format: date, description: "Ngày xuất hiện (đã mở rộng lặp)" }
+        time: { type: string }
+        yearly: { type: boolean }
+        remind: { type: boolean }
+        daysUntil: { type: integer, description: "Số ngày từ hôm nay (âm nếu đã qua)" }
+    OccurrenceList:
+      type: object
+      required: [from, to, items]
+      properties:
+        from: { type: string, format: date }
+        to: { type: string, format: date }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Occurrence' }
+    HomeToday:
+      type: object
+      required: [date, reminders, next]
+      properties:
+        date: { type: string, format: date }
+        reminders:
+          type: array
+          items: { $ref: '#/components/schemas/Occurrence' }
+        next:
+          allOf:
+            - $ref: '#/components/schemas/Occurrence'
+          nullable: true
+
   examples:
+    event:
+      value:
+        id: 9c8b7a6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d
+        name: "Sinh nhật mẹ"
+        date: "1965-11-22"
+        yearly: true
+        remind: true
+        version: 1
+        createdAt: "2026-11-22T08:30:00+07:00"
+        updatedAt: "2026-11-22T08:30:00+07:00"
     session:
       value:
         accessToken: at_example_not_a_real_token

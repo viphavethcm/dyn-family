@@ -357,7 +357,6 @@ Resources:
           Type: HttpApi
           Properties: { ApiId: { Ref: IngressApi }, Method: DELETE, Path: "/v1/cards/{id}" }
 
-  # No routes yet (sprint 4+); deployed so the skeleton, role and table are in place.
   UserFamilyFunction:
     Type: AWS::Serverless::Function
     Metadata: { BuildMethod: makefile }
@@ -378,6 +377,25 @@ Resources:
           TABLE_NAME: family-hub-user-family # shared with the other stage (data.yaml)
           CONFIG_TABLE_NAME:
             Ref: ProductConfigTable
+      Events:
+        ListQuotes:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: GET, Path: /v1/quotes }
+        ListEvents:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: GET, Path: /v1/events }
+        CreateEvent:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: POST, Path: /v1/events }
+        UpdateEvent:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: PUT, Path: "/v1/events/{id}" }
+        DeleteEvent:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: DELETE, Path: "/v1/events/{id}" }
+        HomeToday:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: GET, Path: /v1/home/today }
 
 Outputs:
   ApiUrl:

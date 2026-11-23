@@ -532,7 +532,7 @@ func TestRoutesMatchCodeTemplateAndOpenAPI(t *testing.T) {
 	code := map[string][]string{
 		"UserFunction":            ginKeys((&user.Service{}).Register),
 		"UserPersonalityFunction": ginKeys(personality.NewService(opts).Register),
-		"UserFamilyFunction":      ginKeys(family.NewService(opts).Register),
+		"UserFamilyFunction":      ginKeys(family.NewService(opts, nil).Register),
 		"UserAuthorizerFunction":  {},
 	}
 	tmpl, public := templateRoutes(t)
