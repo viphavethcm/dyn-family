@@ -8,20 +8,22 @@
 package idempotency
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 	"regexp"
 	"time"
 
+	"github.com/gin-gonic/gin"
+
 	"family-hub/internal/platform/apierr"
 	"family-hub/internal/platform/clock"
-	"family-hub/internal/platform/httpx"
 	"family-hub/internal/platform/store"
+	"family-hub/internal/platform/web"
 )
 
 // Header is the request header name.
@@ -61,30 +63,38 @@ type Options struct {
 	Required bool
 }
 
-// Middleware returns the idempotency middleware.
-func Middleware(o Options) httpx.Middleware {
-	return func(next httpx.Handler) httpx.Handler {
-		return func(ctx context.Context, req *httpx.Request) (*httpx.Response, error) {
-			key := req.Header(Header)
-			if key == "" {
-				if o.Required {
-					return nil, apierr.IdempotencyKeyRequired
-				}
-				return next(ctx, req)
+// Middleware returns the Gin middleware. It must run after web.RequireIdentity.
+func Middleware(o Options) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		key := c.GetHeader(Header)
+		if key == "" {
+			if o.Required {
+				web.Fail(c, apierr.IdempotencyKeyRequired)
+				return
 			}
-			if !keyPattern.MatchString(key) {
-				return nil, apierr.Validation("Mã chống gửi trùng không hợp lệ.")
-			}
-			return run(ctx, o, req, key, next)
+			c.Next()
+			return
+		}
+		if !keyPattern.MatchString(key) {
+			web.Fail(c, apierr.Validation("Mã chống gửi trùng không hợp lệ."))
+			return
+		}
+		if err := run(c, o, key); err != nil {
+			web.Fail(c, err)
 		}
 	}
 }
 
-func run(ctx context.Context, o Options, req *httpx.Request, key string, next httpx.Handler) (*httpx.Response, error) {
-	p := store.ForIdempotency(req.Identity)
+func run(c *gin.Context, o Options, key string) error {
+	ctx := c.Request.Context()
+	body, err := web.ReadBody(c)
+	if err != nil {
+		return err
+	}
+	p := store.ForIdempotency(web.Identity(c))
 	sk := "KEY#" + key
 	now := o.Clock.Now()
-	hash := requestHash(req)
+	hash := requestHash(c.Request.Method, c.Request.URL.Path, body)
 	mine := record{
 		State:       stateInProgress,
 		RequestHash: hash,
@@ -93,81 +103,86 @@ func run(ctx context.Context, o Options, req *httpx.Request, key string, next ht
 		Version:     1,
 	}
 
-	err := o.Store.Put(ctx, p, sk, mine, store.Condition{MustNotExist: true})
+	err = o.Store.Put(ctx, p, sk, mine, store.Condition{MustNotExist: true})
 	if errors.Is(err, store.ErrConditionFailed) {
 		var existing record
 		if err := o.Store.Get(ctx, p, sk, &existing); err != nil {
-			return nil, err
+			return err
 		}
 		switch {
 		case existing.RequestHash != hash:
-			return nil, apierr.IdempotencyKeyReused
+			return apierr.IdempotencyKeyReused
 		case existing.State == stateCompleted:
-			return replay(existing), nil
+			replay(c, existing)
+			return nil
 		case existing.LockUntil > now.Unix():
-			return nil, apierr.IdempotencyInProgress
+			return apierr.IdempotencyInProgress
 		}
 		// A previous attempt died mid-flight: take over its lock.
 		mine.Version = existing.Version + 1
 		if err := o.Store.Put(ctx, p, sk, mine, store.Condition{ExpectedVersion: store.Version(existing.Version)}); err != nil {
 			if errors.Is(err, store.ErrConditionFailed) {
-				return nil, apierr.IdempotencyInProgress
+				return apierr.IdempotencyInProgress
 			}
-			return nil, err
+			return err
 		}
 	} else if err != nil {
-		return nil, err
+		return err
 	}
 
-	resp, handlerErr := next(ctx, req)
-	status, body := outcome(resp, handlerErr)
+	rec := &recorder{ResponseWriter: c.Writer}
+	c.Writer = rec
+	c.Next()
+
+	status := rec.Status()
 	if status >= 500 {
 		// Let the client retry: drop the lock (best effort, TTL cleans up otherwise).
 		if err := o.Store.Delete(ctx, p, sk, store.Condition{ExpectedVersion: store.Version(mine.Version)}); err != nil {
 			o.Log.WarnContext(ctx, "idempotency release failed", "err", err)
 		}
-		return resp, handlerErr
+		return nil
 	}
 	done := mine
-	done.State, done.Status, done.Body, done.Version = stateCompleted, status, body, mine.Version+1
+	done.State, done.Status, done.Body, done.Version = stateCompleted, status, rec.body.String(), mine.Version+1
 	if err := o.Store.Put(ctx, p, sk, done, store.Condition{ExpectedVersion: store.Version(mine.Version)}); err != nil {
 		// The write itself succeeded; a retry will either replay or see IN_PROGRESS until the lock expires.
 		o.Log.WarnContext(ctx, "idempotency complete failed", "err", err)
 	}
-	return resp, handlerErr
+	return nil
 }
 
 // requestHash binds the key to the method, the concrete path and the body.
-func requestHash(req *httpx.Request) string {
+func requestHash(method, path string, body []byte) string {
 	h := sha256.New()
-	h.Write([]byte(req.Method + " " + req.Raw.RawPath + "\n"))
-	h.Write(req.Body)
+	h.Write([]byte(method + " " + path + "\n"))
+	h.Write(body)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func outcome(resp *httpx.Response, err error) (int, string) {
-	if err != nil {
-		e := apierr.From(err)
-		raw, _ := json.Marshal(e.Body())
-		return e.Status, string(raw)
+func replay(c *gin.Context, r record) {
+	c.Header(ReplayedHeader, "true")
+	if r.Body == "" {
+		c.AbortWithStatus(r.Status)
+		return
 	}
-	if resp == nil {
-		return http.StatusNoContent, ""
-	}
-	if resp.Body == nil {
-		return resp.Status, ""
-	}
-	raw, err := json.Marshal(resp.Body)
-	if err != nil {
-		return http.StatusInternalServerError, ""
-	}
-	return resp.Status, string(raw)
+	c.Data(r.Status, "application/json; charset=utf-8", []byte(r.Body))
+	c.Abort()
 }
 
-func replay(r record) *httpx.Response {
-	resp := &httpx.Response{Status: r.Status, Headers: map[string]string{ReplayedHeader: "true"}}
-	if r.Body != "" {
-		resp.Body = json.RawMessage(r.Body)
-	}
-	return resp
+// recorder copies the response body so it can be stored for replays.
+type recorder struct {
+	gin.ResponseWriter
+	body bytes.Buffer
 }
+
+func (r *recorder) Write(b []byte) (int, error) {
+	r.body.Write(b)
+	return r.ResponseWriter.Write(b)
+}
+
+func (r *recorder) WriteString(s string) (int, error) {
+	r.body.WriteString(s)
+	return r.ResponseWriter.WriteString(s)
+}
+
+var _ http.ResponseWriter = (*recorder)(nil)

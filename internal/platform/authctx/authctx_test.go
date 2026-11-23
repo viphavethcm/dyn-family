@@ -23,7 +23,7 @@ func reqWithAuthorizer(ctx map[string]any) events.APIGatewayV2HTTPRequest {
 }
 
 func TestReadsIdentityFromAuthorizerContext(t *testing.T) {
-	id, err := FromRequest(reqWithAuthorizer(Identity{UserID: userA, FamilyID: familyA, Role: RoleMember}.ToContext()))
+	id, err := FromRequestContext(reqWithAuthorizer(Identity{UserID: userA, FamilyID: familyA, Role: RoleMember}.ToContext()).RequestContext)
 	if err != nil || id.UserID != userA || id.FamilyID != familyA || id.Role != RoleMember {
 		t.Fatalf("got %+v %v", id, err)
 	}
@@ -38,7 +38,7 @@ func TestS7_IgnoresIdsFromHeadersPathQueryAndBody(t *testing.T) {
 	req.QueryStringParameters = map[string]string{"familyId": familyB, "userId": userB}
 	req.Body = `{"familyId":"` + familyB + `","userId":"` + userB + `","role":"admin"}`
 
-	id, err := FromRequest(req)
+	id, err := FromRequestContext(req.RequestContext)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestRejectsMissingOrMalformedContext(t *testing.T) {
 		"wrong types":   reqWithAuthorizer(map[string]any{KeyUserID: 1, KeyFamilyID: true, KeyRole: nil}),
 	}
 	for name, req := range cases {
-		if _, err := FromRequest(req); !errors.Is(err, ErrNoIdentity) {
+		if _, err := FromRequestContext(req.RequestContext); !errors.Is(err, ErrNoIdentity) {
 			t.Errorf("%s: expected ErrNoIdentity, got %v", name, err)
 		}
 	}

@@ -53,12 +53,13 @@ func (i Identity) Validate() error {
 	return nil
 }
 
-// FromRequest reads the identity from the Lambda authorizer context.
-func FromRequest(req events.APIGatewayV2HTTPRequest) (Identity, error) {
-	if req.RequestContext.Authorizer == nil || req.RequestContext.Authorizer.Lambda == nil {
+// FromRequestContext reads the identity from the Lambda authorizer context of an
+// HTTP API request (the web package gets it from the Gin adapter).
+func FromRequestContext(rc events.APIGatewayV2HTTPRequestContext) (Identity, error) {
+	if rc.Authorizer == nil || rc.Authorizer.Lambda == nil {
 		return Identity{}, ErrNoIdentity
 	}
-	ctx := req.RequestContext.Authorizer.Lambda
+	ctx := rc.Authorizer.Lambda
 	id := Identity{
 		UserID:   str(ctx[KeyUserID]),
 		FamilyID: str(ctx[KeyFamilyID]),

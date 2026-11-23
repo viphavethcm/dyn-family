@@ -3,35 +3,40 @@ package idempotency
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 	"testing"
 	"time"
 
-	"github.com/aws/aws-lambda-go/events"
+	"github.com/gin-gonic/gin"
 
 	"family-hub/internal/platform/apierr"
 	"family-hub/internal/platform/authctx"
 	"family-hub/internal/platform/clock"
-	"family-hub/internal/platform/httpx"
 	"family-hub/internal/platform/logx"
 	"family-hub/internal/platform/store"
+	"family-hub/internal/platform/web"
+	"family-hub/internal/platform/web/webtest"
 )
 
 var di = authctx.Identity{UserID: "11111111-1111-4111-8111-111111111111", FamilyID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", Role: authctx.RoleAdmin}
 
+const idem = "11111111-2222-4333-8444-555555555555"
+
 type harness struct {
-	router  *httpx.Router
+	engine  *gin.Engine
 	store   *store.Memory
 	now     time.Time
 	created int
 	fail    bool
 }
 
-func newHarness(t *testing.T) *harness {
-	t.Helper()
+type clockFunc func() time.Time
+
+func (f clockFunc) Now() time.Time { return f() }
+
+func newHarness() *harness {
 	h := &harness{store: store.NewMemory(), now: time.Date(2026, 11, 23, 9, 0, 0, 0, clock.Location)}
 	log := logx.New(&bytes.Buffer{}, slog.LevelDebug)
 	opts := Options{
@@ -41,127 +46,111 @@ func newHarness(t *testing.T) *harness {
 		Log:      log,
 		Required: true,
 	}
-	h.router = httpx.NewRouter(log)
-	h.router.Handle("POST /v1/topics", func(_ context.Context, r *httpx.Request) (*httpx.Response, error) {
+	h.engine = web.New(log)
+	authed := h.engine.Group("/v1", web.RequireIdentity())
+	authed.POST("/topics", Middleware(opts), func(c *gin.Context) {
 		if h.fail {
-			return nil, errors.New("dynamodb throttled")
+			web.Fail(c, errors.New("dynamodb throttled"))
+			return
 		}
 		h.created++
-		return httpx.JSON(http.StatusCreated, map[string]any{"n": h.created}), nil
-	}, Middleware(opts))
+		c.JSON(http.StatusCreated, gin.H{"n": h.created})
+	})
 	opts.Required = false
-	h.router.Handle("DELETE /v1/topics/{id}", func(context.Context, *httpx.Request) (*httpx.Response, error) {
-		return nil, apierr.NotFound
-	}, Middleware(opts))
+	authed.DELETE("/topics/:id", Middleware(opts), func(c *gin.Context) { web.Fail(c, apierr.NotFound) })
 	return h
 }
 
-type clockFunc func() time.Time
-
-func (f clockFunc) Now() time.Time { return f() }
-
-func (h *harness) send(route, key, body string, who authctx.Identity) events.APIGatewayV2HTTPResponse {
-	ev := events.APIGatewayV2HTTPRequest{RouteKey: route, RawPath: "/v1/topics", Body: body}
-	if key != "" {
-		ev.Headers = map[string]string{"Idempotency-Key": key}
-	}
-	ev.RequestContext.Authorizer = &events.APIGatewayV2HTTPRequestContextAuthorizerDescription{Lambda: who.ToContext()}
-	resp, _ := h.router.Serve(context.Background(), ev)
-	return resp
-}
-
-func code(t *testing.T, resp events.APIGatewayV2HTTPResponse) string {
+func (h *harness) send(t *testing.T, method, path, key, body string, who authctx.Identity) webtest.Response {
 	t.Helper()
-	var body map[string]any
-	_ = json.Unmarshal([]byte(resp.Body), &body)
-	c, _ := body["code"].(string)
-	return c
+	headers := map[string]string{}
+	if key != "" {
+		headers["idempotency-key"] = key
+	}
+	return webtest.Do(t, h.engine, webtest.Request{Method: method, Path: path, Headers: headers, Body: body, Identity: &who})
 }
-
-const idem = "11111111-2222-4333-8444-555555555555"
 
 func TestDoD_SameKeyDoesNotCreateDuplicate(t *testing.T) {
-	h := newHarness(t)
-	first := h.send("POST /v1/topics", idem, `{"name":"Java"}`, di)
-	second := h.send("POST /v1/topics", idem, `{"name":"Java"}`, di)
-	if first.StatusCode != 201 || second.StatusCode != 201 {
-		t.Fatalf("got %d then %d", first.StatusCode, second.StatusCode)
+	h := newHarness()
+	first := h.send(t, "POST", "/v1/topics", idem, `{"name":"Java"}`, di)
+	second := h.send(t, "POST", "/v1/topics", idem, `{"name":"Java"}`, di)
+	if first.Status != 201 || second.Status != 201 {
+		t.Fatalf("got %d then %d", first.Status, second.Status)
 	}
 	if h.created != 1 {
 		t.Fatalf("handler ran %d times", h.created)
 	}
 	if first.Body != second.Body || second.Headers[ReplayedHeader] != "true" {
-		t.Fatalf("replay differs: %s vs %s", first.Body, second.Body)
+		t.Fatalf("replay differs: %s vs %s (%v)", first.Body, second.Body, second.Headers)
 	}
 }
 
-func TestMissingKeyRejectedForPost(t *testing.T) {
-	h := newHarness(t)
-	resp := h.send("POST /v1/topics", "", `{}`, di)
-	if resp.StatusCode != 400 || code(t, resp) != "IDEMPOTENCY_KEY_REQUIRED" || h.created != 0 {
-		t.Fatalf("got %d %s", resp.StatusCode, resp.Body)
+func TestMissingOrMalformedKeyRejectedForPost(t *testing.T) {
+	h := newHarness()
+	resp := h.send(t, "POST", "/v1/topics", "", `{}`, di)
+	if resp.Status != 400 || resp.Code(t) != "IDEMPOTENCY_KEY_REQUIRED" || h.created != 0 {
+		t.Fatalf("got %d %s", resp.Status, resp.Body)
 	}
-	if resp := h.send("POST /v1/topics", "bad key!", `{}`, di); resp.StatusCode != 400 {
-		t.Fatalf("malformed key accepted: %d", resp.StatusCode)
+	if resp := h.send(t, "POST", "/v1/topics", "bad key!", `{}`, di); resp.Status != 400 {
+		t.Fatalf("malformed key accepted: %d", resp.Status)
 	}
 }
 
 func TestSameKeyDifferentBodyIs422(t *testing.T) {
-	h := newHarness(t)
-	h.send("POST /v1/topics", idem, `{"name":"Java"}`, di)
-	resp := h.send("POST /v1/topics", idem, `{"name":"Go"}`, di)
-	if resp.StatusCode != 422 || code(t, resp) != "IDEMPOTENCY_KEY_REUSED" || h.created != 1 {
-		t.Fatalf("got %d %s", resp.StatusCode, resp.Body)
+	h := newHarness()
+	h.send(t, "POST", "/v1/topics", idem, `{"name":"Java"}`, di)
+	resp := h.send(t, "POST", "/v1/topics", idem, `{"name":"Go"}`, di)
+	if resp.Status != 422 || resp.Code(t) != "IDEMPOTENCY_KEY_REUSED" || h.created != 1 {
+		t.Fatalf("got %d %s", resp.Status, resp.Body)
 	}
 }
 
 func TestServerErrorReleasesKeySoRetryRuns(t *testing.T) {
-	h := newHarness(t)
+	h := newHarness()
 	h.fail = true
-	if resp := h.send("POST /v1/topics", idem, `{}`, di); resp.StatusCode != 500 {
-		t.Fatalf("got %d", resp.StatusCode)
+	if resp := h.send(t, "POST", "/v1/topics", idem, `{}`, di); resp.Status != 500 {
+		t.Fatalf("got %d", resp.Status)
 	}
 	h.fail = false
-	if resp := h.send("POST /v1/topics", idem, `{}`, di); resp.StatusCode != 201 || h.created != 1 {
-		t.Fatalf("retry after 5xx: %d created=%d", resp.StatusCode, h.created)
+	if resp := h.send(t, "POST", "/v1/topics", idem, `{}`, di); resp.Status != 201 || h.created != 1 {
+		t.Fatalf("retry after 5xx: %d created=%d", resp.Status, h.created)
 	}
 }
 
 func TestInFlightAndStaleLock(t *testing.T) {
-	h := newHarness(t)
-	p := store.ForIdempotency(di)
-	stuck := record{State: stateInProgress, RequestHash: requestHash(&httpx.Request{Method: "POST", Body: []byte(`{}`), Raw: events.APIGatewayV2HTTPRequest{RawPath: "/v1/topics"}}), LockUntil: h.now.Add(10 * time.Second).Unix(), Version: 1}
-	_ = h.store.Put(context.Background(), p, "KEY#"+idem, stuck, store.Condition{})
+	h := newHarness()
+	stuck := record{State: stateInProgress, RequestHash: requestHash("POST", "/v1/topics", []byte(`{}`)), LockUntil: h.now.Add(10 * time.Second).Unix(), Version: 1}
+	_ = h.store.Put(context.Background(), store.ForIdempotency(di), "KEY#"+idem, stuck, store.Condition{})
 
-	resp := h.send("POST /v1/topics", idem, `{}`, di)
-	if resp.StatusCode != 409 || code(t, resp) != "IDEMPOTENCY_IN_PROGRESS" || resp.Headers["Retry-After"] == "" {
-		t.Fatalf("got %d %s", resp.StatusCode, resp.Body)
+	resp := h.send(t, "POST", "/v1/topics", idem, `{}`, di)
+	if resp.Status != 409 || resp.Code(t) != "IDEMPOTENCY_IN_PROGRESS" || resp.Headers["Retry-After"] == "" {
+		t.Fatalf("got %d %s", resp.Status, resp.Body)
 	}
 	h.now = h.now.Add(time.Minute) // the first attempt crashed; lock expired
-	if resp := h.send("POST /v1/topics", idem, `{}`, di); resp.StatusCode != 201 || h.created != 1 {
-		t.Fatalf("takeover failed: %d", resp.StatusCode)
+	if resp := h.send(t, "POST", "/v1/topics", idem, `{}`, di); resp.Status != 201 || h.created != 1 {
+		t.Fatalf("takeover failed: %d", resp.Status)
 	}
 }
 
 func TestKeysAreScopedPerUser(t *testing.T) {
-	h := newHarness(t)
+	h := newHarness()
 	other := di
 	other.UserID = "22222222-2222-4222-8222-222222222222"
-	h.send("POST /v1/topics", idem, `{}`, di)
-	h.send("POST /v1/topics", idem, `{}`, other)
+	h.send(t, "POST", "/v1/topics", idem, `{}`, di)
+	h.send(t, "POST", "/v1/topics", idem, `{}`, other)
 	if h.created != 2 {
 		t.Fatalf("another user's key must not replay my response (created=%d)", h.created)
 	}
 }
 
 func TestClientErrorsAreReplayedAndDeleteKeyOptional(t *testing.T) {
-	h := newHarness(t)
-	if resp := h.send("DELETE /v1/topics/{id}", "", "", di); resp.StatusCode != 404 {
-		t.Fatalf("delete without key: %d", resp.StatusCode)
+	h := newHarness()
+	if resp := h.send(t, "DELETE", "/v1/topics/x", "", "", di); resp.Status != 404 {
+		t.Fatalf("delete without key: %d", resp.Status)
 	}
-	first := h.send("DELETE /v1/topics/{id}", idem, "", di)
-	second := h.send("DELETE /v1/topics/{id}", idem, "", di)
-	if first.StatusCode != 404 || second.StatusCode != 404 || second.Headers[ReplayedHeader] != "true" || code(t, second) != "NOT_FOUND" {
-		t.Fatalf("got %d/%d %v", first.StatusCode, second.StatusCode, second.Headers)
+	first := h.send(t, "DELETE", "/v1/topics/x", idem, "", di)
+	second := h.send(t, "DELETE", "/v1/topics/x", idem, "", di)
+	if first.Status != 404 || second.Status != 404 || second.Headers[ReplayedHeader] != "true" || second.Code(t) != "NOT_FOUND" {
+		t.Fatalf("got %d/%d %v %s", first.Status, second.Status, second.Headers, second.Body)
 	}
 }

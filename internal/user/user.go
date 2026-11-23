@@ -5,7 +5,9 @@ import (
 	"context"
 	"net/http"
 
-	"family-hub/internal/platform/httpx"
+	"github.com/gin-gonic/gin"
+
+	"family-hub/internal/platform/web"
 )
 
 // PublicConfig is what GET /v1/config reads.
@@ -19,15 +21,17 @@ type Service struct {
 }
 
 // Register adds the routes served by family-hub-user. Keep in sync with template.yaml.
-func (s *Service) Register(rt *httpx.Router) {
+func (s *Service) Register(r *gin.Engine) {
+	v1 := r.Group("/v1")
 	// BE-03. Login/refresh are public and do not use Idempotency-Key (tokens must not be stored).
-	rt.HandlePublic("POST /v1/auth/login", httpx.NotImplemented)
-	rt.HandlePublic("POST /v1/auth/refresh", httpx.NotImplemented)
+	v1.POST("/auth/login", web.NotImplemented)
+	v1.POST("/auth/refresh", web.NotImplemented)
 
-	rt.Handle("GET /v1/config", s.getConfig)
+	authed := v1.Group("", web.RequireIdentity())
+	authed.GET("/config", s.getConfig)
 }
 
-func (s *Service) getConfig(ctx context.Context, _ *httpx.Request) (*httpx.Response, error) {
-	values, version := s.Config.Public(ctx)
-	return httpx.JSON(http.StatusOK, map[string]any{"values": values, "version": version}), nil
+func (s *Service) getConfig(c *gin.Context) {
+	values, version := s.Config.Public(c.Request.Context())
+	c.JSON(http.StatusOK, gin.H{"values": values, "version": version})
 }

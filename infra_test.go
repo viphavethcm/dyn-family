@@ -15,15 +15,16 @@ import (
 	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/gin-gonic/gin"
 	"gopkg.in/yaml.v3"
 
 	"family-hub/internal/family"
 	"family-hub/internal/personality"
 	"family-hub/internal/platform/clock"
-	"family-hub/internal/platform/httpx"
 	"family-hub/internal/platform/idempotency"
 	"family-hub/internal/platform/logx"
 	"family-hub/internal/platform/store"
+	"family-hub/internal/platform/web"
 	"family-hub/internal/user"
 )
 
@@ -334,21 +335,27 @@ func templateRoutes(t *testing.T) (map[string][]string, []string) {
 	return out, public
 }
 
-func routerKeys(register func(*httpx.Router)) []string {
-	rt := httpx.NewRouter(logx.New(&bytes.Buffer{}, slog.LevelError))
-	register(rt)
-	keys := rt.RouteKeys()
+var ginParam = regexp.MustCompile(`:([A-Za-z]+)`)
+
+// ginKeys lists the Gin routes as "METHOD /path/{param}" (gateway/OpenAPI syntax).
+func ginKeys(register func(*gin.Engine)) []string {
+	r := web.New(logx.New(&bytes.Buffer{}, slog.LevelError))
+	register(r)
+	var keys []string
+	for _, rt := range r.Routes() {
+		keys = append(keys, rt.Method+" "+ginParam.ReplaceAllString(rt.Path, "{$1}"))
+	}
 	sort.Strings(keys)
 	return keys
 }
 
-// Routes are identical in the Go routers, the gateway and the OpenAPI contract.
+// Routes are identical in the Gin engines, the gateway and the OpenAPI contract.
 func TestRoutesMatchCodeTemplateAndOpenAPI(t *testing.T) {
 	opts := idempotency.Options{Store: store.NewMemory(), Clock: clock.System{}, TTL: func(context.Context) time.Duration { return time.Hour }, Log: logx.New(&bytes.Buffer{}, slog.LevelError)}
 	code := map[string][]string{
-		"UserFunction":            routerKeys((&user.Service{}).Register),
-		"UserPersonalityFunction": routerKeys(personality.NewService(opts).Register),
-		"UserFamilyFunction":      routerKeys(family.NewService(opts).Register),
+		"UserFunction":            ginKeys((&user.Service{}).Register),
+		"UserPersonalityFunction": ginKeys(personality.NewService(opts).Register),
+		"UserFamilyFunction":      ginKeys(family.NewService(opts).Register),
 		"UserAuthorizerFunction":  {},
 	}
 	tmpl, public := templateRoutes(t)

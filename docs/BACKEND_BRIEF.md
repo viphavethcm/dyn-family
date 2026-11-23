@@ -17,7 +17,12 @@ Cập nhật theo từng ticket (DoD). Mỗi quyết định ghi: chọn gì, v�
   trên dữ liệu của nó (S5); chi phí Lambda không phụ thuộc số function.
 - Go 1.26, `provided.al2023`, arm64, 256 MB, timeout 10 s. Một Go module, mỗi function một `cmd/<tên>`,
   dùng chung `internal/platform`.
-- Route khớp chính xác theo `RouteKey` khai báo trong `template.yaml`. Test `TestRoutesMatchCodeTemplateAndOpenAPI`
+- HTTP framework: **Gin** (Di chốt), chạy trên Lambda qua `aws-lambda-go-api-proxy` (adapter HTTP API v2).
+  `internal/platform/web` dựng engine dùng chung: recover panic, log request không header/body, header bảo mật,
+  giới hạn body 1 MB, 404 dạng `{code, message}`, tắt redirect dấu `/` cuối.
+- HTTP API đặt tên stage vào đầu đường dẫn (`/prod/v1/...`); adapter không tự bỏ nên `web.Lambda` gọi
+  `StripBasePath("/" + STAGE)`. Test `TestRoutesThroughLambdaAdapterWithStagePrefix` chạy qua adapter với event thật.
+- Route khai báo ở hai nơi: Gin (`:id`) và `template.yaml` (`{id}`). Test `TestRoutesMatchCodeTemplateAndOpenAPI`
   bắt buộc code, gateway và OpenAPI có cùng danh sách route.
 - Region `ap-southeast-1` (Di xác nhận), truyền lúc deploy, không có trong template.
 - Tên Lambda không có hậu tố môi trường (Di chốt). Bảng và stage có hậu tố `-prod`/`prod`.
@@ -83,7 +88,7 @@ cache 60 s, lỗi đọc thì dùng bản cũ hoặc mặc định (thử lại 
 | S5 IAM tối thiểu | Mỗi Lambda một role, hành động liệt kê cụ thể, permissions boundary | `TestS5_TemplateLeastPrivilege`, `TestS5_PipelineLeastPrivilege`, `TestS5_OneRolePerFunction` |
 | S6 DynamoDB | KMS, PITR, deletion protection, Retain, TTL, on-demand | `TestS6_Tables` |
 | S7 cách ly gia đình | Identity chỉ lấy từ context của authorizer; `store.Partition` chỉ tạo được từ Identity; cursor gắn partition | `TestS7_*` trong `authctx`, `store` |
-| S8 PII/log | `logx` che theo tên trường và mẫu (SĐT, Bearer, JWT); log request chỉ có route/status/latency; lỗi 5xx trả câu chung; log 30 ngày | `internal/platform/logx`, `httpx`: `TestInternalErrorsAndPanicsDoNotLeak`, `TestRequestLogHasNoHeadersOrBody`, `TestS8_LogRetention30Days` |
+| S8 PII/log | `logx` che theo tên trường và mẫu (SĐT, Bearer, JWT); log request chỉ có route/status/latency; lỗi 5xx trả câu chung; log 30 ngày | `internal/platform/logx`, `web`: `TestInternalErrorsAndPanicsDoNotLeak`, `TestRequestLogHasNoHeadersBodyOrConcreteIDs`, `TestS8_LogRetention30Days` |
 | S9 mật khẩu | Thiết kế cho BE-03: argon2id (tham số trong product_config), so sánh hằng thời gian, phản hồi đồng đều (cùng thông điệp, cùng thời gian kể cả khi SĐT không tồn tại) | BE-03 |
 
 ### Ngoại lệ S5 (Resource có `*`), cần Di duyệt
@@ -125,4 +130,5 @@ Role CloudFormation **không có** `dynamodb:DeleteTable`: pipeline không xoá 
 - Lỗi: chỉ `apierr` (danh mục trong `apierr.Catalog`; test so với OpenAPI).
 - Log: chỉ `logx`. Không log body, header, SĐT, token.
 - Thời gian: `clock` (Asia/Ho_Chi_Minh). Ngày `YYYY-MM-DD`, thời điểm RFC 3339 `+07:00`.
-- Truy cập DB: chỉ qua `store` với `store.ForUser/ForFamily(req.Identity)`.
+- HTTP: handler Gin; lỗi trả bằng `web.Fail(c, err)`; danh tính chỉ qua `web.Identity(c)` sau `web.RequireIdentity()`.
+- Truy cập DB: chỉ qua `store` với `store.ForUser/ForFamily(web.Identity(c))`.

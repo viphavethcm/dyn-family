@@ -8,20 +8,20 @@ import (
 
 	"family-hub/internal/family"
 	"family-hub/internal/platform/app"
-	"family-hub/internal/platform/httpx"
 	"family-hub/internal/platform/idempotency"
 	"family-hub/internal/platform/store"
+	"family-hub/internal/platform/web"
 )
 
 func main() {
 	rt := app.New(context.Background())
 	table := store.NewDynamo(rt.Dynamo, app.MustEnv(rt.Log, "TABLE_NAME"))
-	router := httpx.NewRouter(rt.Log)
+	r := web.New(rt.Log)
 	family.NewService(idempotency.Options{
 		Store: table,
 		Clock: rt.Clock,
 		TTL:   rt.Config.IdempotencyTTL,
 		Log:   rt.Log,
-	}).Register(router)
-	lambda.Start(router.Serve)
+	}).Register(r)
+	lambda.Start(web.Lambda(r, app.MustEnv(rt.Log, "STAGE")))
 }

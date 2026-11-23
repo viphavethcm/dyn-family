@@ -1,6 +1,6 @@
 # family-hub (backend)
 
-Backend của Family Hub: Go trên AWS Lambda, API Gateway (HTTP API), DynamoDB.
+Backend của Family Hub: Go + Gin trên AWS Lambda, API Gateway (HTTP API), DynamoDB.
 Đặc tả: [BACKEND_TICKETS.md](BACKEND_TICKETS.md). Quyết định kỹ thuật: [docs/BACKEND_BRIEF.md](docs/BACKEND_BRIEF.md).
 
 ## Cấu trúc
@@ -8,8 +8,8 @@ Backend của Family Hub: Go trên AWS Lambda, API Gateway (HTTP API), DynamoDB.
 ```
 api/openapi.yaml          Hợp đồng API (BE-01), nguồn sự thật cho Frontend
 cmd/<function>/main.go    Điểm vào của từng Lambda
-internal/platform/...     Nền dùng chung: log che PII, lỗi {code,message}, store cách ly gia đình,
-                          idempotency, product_config, múi giờ
+internal/platform/...     Nền dùng chung: web (Gin + adapter Lambda), log che PII, lỗi {code,message},
+                          store cách ly gia đình, idempotency, product_config, múi giờ
 internal/<service>/...    Code nghiệp vụ của từng service
 template.yaml             Stack ứng dụng (SAM/CloudFormation)
 pipeline.yaml             CodeCommit -> CodePipeline -> CodeBuild -> CloudFormation
