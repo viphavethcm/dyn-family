@@ -119,12 +119,25 @@ Test chặn mọi wildcard ngoài danh sách này.
 
 Role CloudFormation **không có** `dynamodb:DeleteTable`: pipeline không xoá được bảng.
 
-### Xác thực (chốt ở BE-03)
+### Xác thực (BE-03, tự quản, không Cognito)
 
-- Đến khi làm BE-03, authorizer **từ chối mọi request**, chỉ `/auth/*` đi qua được (trả 501).
-- Hợp đồng: access token ngắn hạn + refresh token xoay vòng, phiên tuyệt đối 30 ngày ([FE_CONTRACT_NOTES.md](FE_CONTRACT_NOTES.md)).
-- Chọn tự quản hay Cognito: chưa chốt. Hướng đề xuất là tự quản (để khoá đúng 5 lần/15 phút), ký Ed25519,
-  private key trong SSM SecureString. Chờ Di duyệt (S3).
+- **Token truy cập:** JWT EdDSA (Ed25519), hạn 1 giờ, claims `sub` (userId), `fid` (familyId), `role`, `sid`
+  (session), `iss=family-hub-<stage>`, `aud=family-hub-api`, header `kid`. Token của stg không dùng được ở prod.
+- **Khoá:** private key trong SSM SecureString `/family-hub/<stage>/auth/signing-key`. Chỉ `family-hub-user`
+  có `ssm:GetParameter` đúng tham số đó; khoá cache 5 phút trong bộ nhớ, không log.
+  Authorizer xác minh bằng public key trong `product_config` (`auth.publicKeys`), không giữ secret.
+  Có `kid` nên xoay khoá được mà không làm rơi phiên.
+- **Refresh token:** `<sessionId>.<secret>` ngẫu nhiên (128 bit + 256 bit). DB chỉ lưu SHA-256 của secret.
+  Mỗi lần refresh đổi secret (điều kiện hash cũ). Dùng lại secret cũ: thu hồi cả phiên.
+- **Phiên:** 30 ngày tuyệt đối từ lúc đăng nhập (AUTH-1.3, AUTH-1.6); access token không bao giờ vượt mốc này.
+- **Mật khẩu (S9):** argon2id (thư viện `alexedwards/argon2id`, PHC string), tham số từ `product_config`
+  (mặc định OWASP 19 MiB, t=2, p=1), so sánh hằng thời gian. Mỗi lần đăng nhập luôn chạy đúng một lần argon2id,
+  kể cả khi SĐT không tồn tại hoặc đang bị khoá, nên thời gian phản hồi không lộ thông tin.
+- **Khoá đăng nhập (AUTH-1.5):** item `PHONE#<sđt>/LOCK`, áp dụng cả cho SĐT không có tài khoản (không lộ SĐT nào tồn tại).
+  Sai lần thứ 5 liên tiếp trả `AUTH_LOCKED` 15 phút; đúng mật khẩu thì xoá bộ đếm.
+- **Không có đăng ký công khai (AUTH-1.7).** Tài khoản đầu tiên: `go run ./cmd/admin create-family` trên máy Di
+  (mật khẩu nhập ẩn). SĐT nằm trong khoá DynamoDB `PHONE#...` (đã mã hoá at rest) để tra cứu khi đăng nhập.
+- `family-hub-user` chạy 1024 MB để argon2id nhanh (CPU Lambda tỉ lệ với bộ nhớ).
 
 ## 4. Triển khai
 

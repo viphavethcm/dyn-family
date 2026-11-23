@@ -22,7 +22,7 @@ func (fakeConfig) Public(context.Context) (map[string]any, int64) {
 
 func engine() *gin.Engine {
 	r := web.New(logx.New(&bytes.Buffer{}, slog.LevelDebug))
-	(&Service{Config: fakeConfig{}}).Register(r)
+	(&Service{Config: fakeConfig{}, Auth: &Auth{}}).Register(r)
 	return r
 }
 

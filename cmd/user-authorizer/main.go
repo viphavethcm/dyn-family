@@ -2,13 +2,17 @@
 package main
 
 import (
+	"context"
+	"time"
+
 	"github.com/aws/aws-lambda-go/lambda"
 
 	"family-hub/internal/authorizer"
-	"family-hub/internal/platform/logx"
+	"family-hub/internal/platform/app"
 )
 
 func main() {
-	// Deny-all until BE-03 introduces the real token verifier.
-	lambda.Start(authorizer.Handler(authorizer.DenyAll{}, logx.FromEnv()))
+	rt := app.New(context.Background())
+	v := authorizer.TokenVerifier{Keys: rt.Config, Stage: app.MustEnv(rt.Log, "STAGE"), Now: time.Now}
+	lambda.Start(authorizer.Handler(v, rt.Log))
 }

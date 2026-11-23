@@ -167,6 +167,7 @@ var pipelineWildcards = append([]*regexp.Regexp{
 	regexp.MustCompile(`::/apis/\*$`),
 	regexp.MustCompile(`::/tags/\*$`),
 	regexp.MustCompile(`:stack/family-hub-(prod|stg)/\*$`),
+	regexp.MustCompile(`:parameter/family-hub/(prod|stg)/\*$`),
 }, appWildcards...)
 
 func checkLeastPrivilege(t *testing.T, file string, allowed []*regexp.Regexp) {

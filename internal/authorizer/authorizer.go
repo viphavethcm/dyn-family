@@ -8,10 +8,13 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-lambda-go/events"
 
 	"family-hub/internal/platform/authctx"
+	"family-hub/internal/platform/config"
+	"family-hub/internal/platform/token"
 )
 
 // maxTokenLength rejects absurd headers before any verification work.
@@ -22,7 +25,7 @@ type Verifier interface {
 	Verify(ctx context.Context, token string) (authctx.Identity, error)
 }
 
-// DenyAll is the verifier until BE-03 chooses the token format: every request is denied.
+// DenyAll denies every request (used when no key is configured).
 type DenyAll struct{}
 
 func (DenyAll) Verify(context.Context, string) (authctx.Identity, error) {
@@ -64,4 +67,31 @@ func bearer(req events.APIGatewayV2CustomAuthorizerV2Request) (string, bool) {
 		return "", false
 	}
 	return token, true
+}
+
+// KeySource reads JSON config values (product_config).
+type KeySource interface {
+	JSON(ctx context.Context, key string, out any) bool
+}
+
+// TokenVerifier checks access tokens with the public keys published in
+// product_config auth.publicKeys. It never sees a private key (S3).
+type TokenVerifier struct {
+	Keys  KeySource
+	Stage string
+	Now   func() time.Time
+}
+
+// Verify implements Verifier.
+func (v TokenVerifier) Verify(ctx context.Context, raw string) (authctx.Identity, error) {
+	var keys map[string]string
+	if !v.Keys.JSON(ctx, config.KeyAuthPublicKeys, &keys) || len(keys) == 0 {
+		return authctx.Identity{}, authctx.ErrNoIdentity
+	}
+	ver, err := token.NewVerifier(keys, v.Stage, v.Now)
+	if err != nil {
+		return authctx.Identity{}, err
+	}
+	id, _, err := ver.Verify(raw)
+	return id, err
 }

@@ -93,6 +93,11 @@ Resources:
             Resource:
               - Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-*-stg
               - Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-*-stg/index/gsi1
+          - Sid: StageParameters
+            Effect: Allow
+            Action: [ssm:GetParameter]
+            Resource:
+              Fn::Sub: arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/family-hub/stg/*
 
   # CloudFormation uses this role to deploy stack family-hub-stg. It can only reach stg resources.
   StgCloudFormationRole:
@@ -250,6 +255,11 @@ Resources:
             Resource:
               - Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-*-prod
               - Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-*-prod/index/gsi1
+          - Sid: StageParameters
+            Effect: Allow
+            Action: [ssm:GetParameter]
+            Resource:
+              Fn::Sub: arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/family-hub/prod/*
 
   # CloudFormation uses this role to deploy stack family-hub-prod. It can only reach prod resources.
   ProdCloudFormationRole:

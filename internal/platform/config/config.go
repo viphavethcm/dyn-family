@@ -51,6 +51,14 @@ const VisibilityPublic = "public"
 // Keys used by the code. Every key is listed in docs/CONFIG_REQUESTS.md.
 const (
 	KeyIdempotencyTTLHours = "idempotency.ttlHours"
+
+	// BE-03 (docs/CONFIG_REQUESTS.md).
+	KeyAuthPublicKeys       = "auth.publicKeys"       // json {kid: base64 Ed25519 public key}
+	KeyAuthSigningKeyParam  = "auth.signingKeyParam"  // secretRef: SSM SecureString name
+	KeyAuthAccessTokenTTL   = "auth.accessTokenTtl"   // duration
+	KeyAuthArgon2MemoryKiB  = "auth.argon2.memoryKiB" // int
+	KeyAuthArgon2Iterations = "auth.argon2.iterations"
+	KeyAuthArgon2Threads    = "auth.argon2.parallelism"
 )
 
 // DefaultIdempotencyTTLHours covers a week offline before the outbox syncs.
@@ -164,6 +172,28 @@ func (r *Repository) Duration(ctx context.Context, key string, def time.Duration
 			return d
 		}
 		r.log.WarnContext(ctx, "config value malformed", "key", key)
+	}
+	return def
+}
+
+// JSON decodes a json value into out. It reports false (out untouched) when the
+// key is missing or malformed.
+func (r *Repository) JSON(ctx context.Context, key string, out any) bool {
+	e, ok := r.lookup(ctx, key, TypeJSON)
+	if !ok {
+		return false
+	}
+	if err := json.Unmarshal([]byte(e.Value), out); err != nil {
+		r.log.WarnContext(ctx, "config value malformed", "key", key)
+		return false
+	}
+	return true
+}
+
+// SecretRef returns the name/ARN stored in a secretRef row, or def.
+func (r *Repository) SecretRef(ctx context.Context, key, def string) string {
+	if e, ok := r.lookup(ctx, key, TypeSecretRef); ok && e.Value != "" {
+		return e.Value
 	}
 	return def
 }

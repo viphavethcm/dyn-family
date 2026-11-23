@@ -36,27 +36,23 @@ aws dynamodb put-item --table-name family-hub-product-config-prod --item '{
   "description": {"S": "Giữ Idempotency-Key 7 ngày"}}'
 ```
 
-## Chờ Di quyết (cho BE-03, chưa dùng ở lần này)
+## BE-03: đăng nhập (Di chọn SSM SecureString, 2026-11-23)
 
-Đăng nhập cần một khoá ký token. Di đã hỏi bỏ KMS và để secret trong DynamoDB: Backend **không đề xuất**
-(ai đọc được bảng, bản backup PITR hoặc export là giả được token của mọi gia đình; trái S3).
-Các phương án, cần Di chọn trước khi làm BE-03:
-
-| Phương án | Secret nằm ở đâu | Chi phí/tháng | Ghi chú |
-| --- | --- | --- | --- |
-| **A (đề xuất)** SSM Parameter Store SecureString, khoá Ed25519 | SSM, mã hoá bằng `aws/ssm` | $0 | Di tạo tay; chỉ `family-hub-user` đọc được. Authorizer chỉ cần public key (để trong product_config, `public`/`private` tuỳ ý, không bí mật) |
-| B KMS asymmetric key (ECC_NIST_P256) | Không có secret: khoá không rời KMS | ~$1 + $0.15/10k lần ký | Mạnh nhất, ký chỉ khi login/refresh |
-| C Cognito User Pool | AWS giữ | $0 tới 10k MAU | Khoá 5 lần/15 phút (AUTH-1.5) khó kiểm soát đúng như UAC |
-
-Các giá trị BE-03 dự kiến cần (sẽ chốt trong ticket đó):
+Secret duy nhất là **khoá ký token Ed25519**, nằm ở SSM SecureString `/family-hub/<stage>/auth/signing-key`
+(mã hoá bằng khoá AWS quản lý `aws/ssm`, $0). Tạo bằng `go run ./cmd/admin keygen -stage <stage>`: công cụ sinh khoá
+và ghi thẳng vào SSM, không in giá trị. Chỉ `family-hub-user` đọc được tham số này. Authorizer chỉ dùng public key.
 
 | Tên | Dùng cho | Kiểu | Có bí mật không | Giá trị mặc định đề xuất | Ticket cần |
 | --- | --- | --- | --- | --- | --- |
-| `auth.signingKeyParam` | Tên SSM parameter chứa private key (phương án A) | secretRef, private | Tham chiếu, không chứa secret | `/family-hub/prod/auth/signing-key` | BE-03 |
-| `auth.publicKey` | Public key Ed25519 (base64) để authorizer xác minh | string, private | Không | (Di sinh cùng private key) | BE-03 |
-| `auth.argon2.memoryKiB` | Tham số argon2id (đo thử trên Lambda) | int, private | Không | `65536` | BE-03 |
-| `auth.argon2.iterations` | Như trên | int, private | Không | `3` | BE-03 |
-| `auth.argon2.parallelism` | Như trên | int, private | Không | `1` | BE-03 |
+| `auth.publicKeys` | Public key để authorizer xác minh token (kid → base64). `keygen` tự ghi | json, private | Không | (do `keygen` tạo) | BE-03 |
+| `auth.signingKeyParam` | Tên SSM parameter chứa khoá ký. `keygen` tự ghi | secretRef, private | Tham chiếu, không chứa secret | `/family-hub/<stage>/auth/signing-key` | BE-03 |
 | `auth.accessTokenTtl` | Hạn access token | duration, private | Không | `1h` | BE-03 |
+| `auth.argon2.memoryKiB` | argon2id (S9) | int, private | Không | `19456` (OWASP) | BE-03 |
+| `auth.argon2.iterations` | argon2id | int, private | Không | `2` | BE-03 |
+| `auth.argon2.parallelism` | argon2id | int, private | Không | `1` | BE-03 |
+
+Thiếu các dòng `auth.accessTokenTtl` và `auth.argon2.*` thì code dùng mặc định ở trên; Di không bắt buộc phải tạo.
+Đổi tham số argon2 chỉ áp dụng cho mật khẩu băm sau đó (hash lưu kèm tham số).
+Xoay khoá: `keygen -stage <stage> -rotate`. Public key cũ vẫn được giữ để token đang dùng không bị từ chối.
 
 Khoá 5 lần sai / 15 phút và phiên 30 ngày là con số trong UAC, để cố định trong code, không đưa vào bảng.

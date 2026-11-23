@@ -18,14 +18,15 @@ type PublicConfig interface {
 // Service holds the dependencies of family-hub-user.
 type Service struct {
 	Config PublicConfig
+	Auth   *Auth
 }
 
 // Register adds the routes served by family-hub-user. Keep in sync with template.yaml.
 func (s *Service) Register(r *gin.Engine) {
 	v1 := r.Group("/v1")
-	// BE-03. Login/refresh are public and do not use Idempotency-Key (tokens must not be stored).
-	v1.POST("/auth/login", web.NotImplemented)
-	v1.POST("/auth/refresh", web.NotImplemented)
+	// Login/refresh are public and do not use Idempotency-Key (tokens must never be stored).
+	v1.POST("/auth/login", s.Auth.login)
+	v1.POST("/auth/refresh", s.Auth.refresh)
 
 	authed := v1.Group("", web.RequireIdentity())
 	authed.GET("/config", s.getConfig)

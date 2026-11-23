@@ -206,7 +206,18 @@ Resources:
                 Action: [dynamodb:Query]
                 Resource:
                   Fn::GetAtt: [ProductConfigTable, Arn]
-              # BE-03 adds item access on UserTable when login is implemented.
+              - Sid: AccountsLocksSessions
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem]
+                Resource:
+                  Fn::GetAtt: [UserTable, Arn]
+              # The only secret in the system (S3): read-only, exactly one parameter.
+              # Encrypted with the AWS managed key aws/ssm, so no kms permission is needed.
+              - Sid: ReadSigningKey
+                Effect: Allow
+                Action: [ssm:GetParameter]
+                Resource:
+                  Fn::Sub: arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/family-hub/${Stage}/auth/signing-key
 
   UserAuthorizerRole:
     Type: AWS::IAM::Role
@@ -229,6 +240,11 @@ Resources:
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
                 Resource:
                   Fn::GetAtt: [UserAuthorizerLogGroup, Arn]
+              - Sid: ReadPublicKeys
+                Effect: Allow
+                Action: [dynamodb:Query]
+                Resource:
+                  Fn::GetAtt: [ProductConfigTable, Arn]
 
   UserPersonalityRole:
     Type: AWS::IAM::Role
@@ -301,6 +317,7 @@ Resources:
     Properties:
       FunctionName:
         Fn::If: [IsProd, family-hub-user, family-hub-user-stg]
+      MemorySize: 1024 # argon2id gets more CPU with more memory (login < 1 s)
       Role:
         Fn::GetAtt: [UserRole, Arn]
       LoggingConfig:
@@ -352,6 +369,8 @@ Resources:
             Ref: Stage
           LOG_LEVEL:
             Ref: LogLevel
+          CONFIG_TABLE_NAME:
+            Ref: ProductConfigTable
 
   UserPersonalityFunction:
     Type: AWS::Serverless::Function
