@@ -76,8 +76,21 @@ type Page struct {
 // Decode unmarshals the page into a slice pointer.
 func (p Page) Decode(out any) error { return attributevalue.UnmarshalListOfMaps(p.Items, out) }
 
+// TxOp is one write inside Transact. Exactly one of Put, Delete or Check.
+type TxOp struct {
+	SK     string
+	Put    any  // item to write
+	Delete bool // remove the item
+	Check  bool // only evaluate Cond
+	Cond   Condition
+}
+
 // Store is implemented by Dynamo (production) and Memory (tests).
 type Store interface {
+	// Transact applies every op atomically, all within ONE partition (so a
+	// transaction can never touch another user's or family's data, S7).
+	// Any failed condition → ErrConditionFailed and nothing is written.
+	Transact(ctx context.Context, p Partition, ops []TxOp) error
 	Get(ctx context.Context, p Partition, sk string, out any) error
 	Put(ctx context.Context, p Partition, sk string, item any, cond Condition) error
 	Delete(ctx context.Context, p Partition, sk string, cond Condition) error

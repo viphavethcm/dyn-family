@@ -136,6 +136,20 @@ func (f *fakeDynamo) DeleteItem(_ context.Context, in *dynamodb.DeleteItemInput,
 	f.keys = append(f.keys, pkOf(in.Key))
 	return nil, &types.ConditionalCheckFailedException{}
 }
+func (f *fakeDynamo) TransactWriteItems(_ context.Context, in *dynamodb.TransactWriteItemsInput, _ ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error) {
+	for _, it := range in.TransactItems {
+		switch {
+		case it.Put != nil:
+			f.keys = append(f.keys, pkOf(it.Put.Item))
+		case it.Delete != nil:
+			f.keys = append(f.keys, pkOf(it.Delete.Key))
+		case it.ConditionCheck != nil:
+			f.keys = append(f.keys, pkOf(it.ConditionCheck.Key))
+		}
+	}
+	return &dynamodb.TransactWriteItemsOutput{}, nil
+}
+
 func (f *fakeDynamo) Query(_ context.Context, in *dynamodb.QueryInput, _ ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error) {
 	f.keys = append(f.keys, in.ExpressionAttributeValues[":pk"].(*types.AttributeValueMemberS).Value)
 	return &dynamodb.QueryOutput{Count: 2}, nil
@@ -168,5 +182,41 @@ func TestS7_DynamoAlwaysUsesIdentityPartition(t *testing.T) {
 	}
 	if err := d.Put(ctx, Partition{}, "x", event{}, Condition{}); err == nil {
 		t.Fatal("zero partition must be rejected")
+	}
+}
+
+// S7: a transaction is bound to one partition; a failed condition writes nothing.
+func TestTransactIsAtomicAndPartitionBound(t *testing.T) {
+	ctx := context.Background()
+	s := NewMemory()
+	p := ForUser(alice)
+	_ = s.Put(ctx, p, "TOPIC#t", event{ID: "t"}, Condition{})
+	err := s.Transact(ctx, p, []TxOp{
+		{SK: "NOTE#n", Put: event{ID: "n"}, Cond: Condition{MustNotExist: true}},
+		{SK: "TOPIC#missing", Check: true, Cond: Condition{MustExist: true}},
+	})
+	if !errors.Is(err, ErrConditionFailed) {
+		t.Fatalf("expected condition failure, got %v", err)
+	}
+	var got event
+	if s.Get(ctx, p, "NOTE#n", &got) == nil {
+		t.Fatal("partial write")
+	}
+	if err := s.Transact(ctx, p, []TxOp{
+		{SK: "NOTE#n", Put: event{ID: "n"}, Cond: Condition{MustNotExist: true}},
+		{SK: "TOPIC#t", Check: true, Cond: Condition{MustExist: true}},
+		{SK: "OLD#x", Delete: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if s.Get(ctx, p, "NOTE#n", &got) != nil {
+		t.Fatal("not written")
+	}
+	f := &fakeDynamo{}
+	_ = NewDynamo(f, "t").Transact(ctx, p, []TxOp{{SK: "A", Put: event{PK: ForUser(bob).PK()}}, {SK: "B", Delete: true}, {SK: "C", Check: true}})
+	for _, k := range f.keys {
+		if k != p.PK() {
+			t.Fatalf("transaction touched %q", k)
+		}
 	}
 }

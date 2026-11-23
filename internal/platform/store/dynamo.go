@@ -17,6 +17,7 @@ type DynamoAPI interface {
 	PutItem(context.Context, *dynamodb.PutItemInput, ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error)
 	DeleteItem(context.Context, *dynamodb.DeleteItemInput, ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error)
 	Query(context.Context, *dynamodb.QueryInput, ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error)
+	TransactWriteItems(context.Context, *dynamodb.TransactWriteItemsInput, ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error)
 }
 
 // Dynamo implements Store on one table.
@@ -161,4 +162,51 @@ func mapWriteErr(err error) error {
 		return ErrConditionFailed
 	}
 	return fmt.Errorf("store write: %w", err)
+}
+
+func (d *Dynamo) Transact(ctx context.Context, p Partition, ops []TxOp) error {
+	if !p.valid() {
+		return errors.New("store: empty partition")
+	}
+	if len(ops) == 0 || len(ops) > 100 {
+		return errors.New("store: 1..100 ops per transaction")
+	}
+	items := make([]types.TransactWriteItem, 0, len(ops))
+	for _, op := range ops {
+		expr, names, values := conditionExpr(op.Cond)
+		switch {
+		case op.Check:
+			items = append(items, types.TransactWriteItem{ConditionCheck: &types.ConditionCheck{
+				TableName: aws.String(d.table), Key: key(p, op.SK),
+				ConditionExpression: expr, ExpressionAttributeNames: names, ExpressionAttributeValues: values,
+			}})
+		case op.Delete:
+			items = append(items, types.TransactWriteItem{Delete: &types.Delete{
+				TableName: aws.String(d.table), Key: key(p, op.SK),
+				ConditionExpression: expr, ExpressionAttributeNames: names, ExpressionAttributeValues: values,
+			}})
+		default:
+			av, err := encodeItem(p, op.SK, op.Put)
+			if err != nil {
+				return err
+			}
+			items = append(items, types.TransactWriteItem{Put: &types.Put{
+				TableName: aws.String(d.table), Item: av,
+				ConditionExpression: expr, ExpressionAttributeNames: names, ExpressionAttributeValues: values,
+			}})
+		}
+	}
+	_, err := d.client.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: items})
+	var cancelled *types.TransactionCanceledException
+	if errors.As(err, &cancelled) {
+		for _, r := range cancelled.CancellationReasons {
+			if aws.ToString(r.Code) == "ConditionalCheckFailed" {
+				return ErrConditionFailed
+			}
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("store transact: %w", err)
+	}
+	return nil
 }

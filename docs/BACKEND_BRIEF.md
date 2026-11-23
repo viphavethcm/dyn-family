@@ -59,17 +59,21 @@ AWS quản lý `aws/dynamodb` (miễn phí, Di yêu cầu bỏ khoá tự quản
 
 Chi tiết chốt ở BE-03.
 
-### `family-hub-user-personality` (dùng chung)
+### `family-hub-user-personality` (dùng chung, BE-04/05/06/10)
 
-Partition theo người dùng: mọi item của một người nằm dưới `pk = USER#<userId>`, tạo bằng `store.ForUser(identity)`.
+Partition theo người dùng: `pk = USER#<userId>` (`store.ForUser`), kể cả người cùng gia đình cũng không thấy nhau.
 
-| Item | sk | GSI |
+| Item | sk | Ghi chú |
 | --- | --- | --- |
-| Chủ đề | `TOPIC#<topicId>` | (BE-04) tên chuẩn hoá để chống trùng: item `TOPICNAME#<tên-lowercase>` cùng partition |
-| Ghi chú | `NOTE#<noteId>` | `gsi1pk = USER#<userId>#TOPIC#<topicId>`, `gsi1sk = NOTE#<createdAt>`: liệt kê theo chủ đề, mới nhất trước |
-| Thẻ | `CARD#<cardId>` | GSI ngày ôn thưa sẽ thêm ở BE-07 (`gsi2`) |
+| Chủ đề | `TOPIC#<topicId>` | tên, thời điểm. Số ghi chú/thẻ **đếm khi đọc** (`Count` theo tiền tố), không lưu bộ đếm → luôn đúng (KNOW-1.2) |
+| Chặn trùng tên | `TOPICNAME#<tên chuẩn hoá>` | NFC + trim + chữ thường; ghi cùng giao dịch với chủ đề (KNOW-1.1) |
+| Ghi chú (đầy đủ) | `NOTE#<noteId>` | khối nén gzip (`blocksZ`); > 350 KB sau nén → 413. 200 khối × 1000 ký tự tiếng Việt vừa một item (NOTE-1.4) |
+| Ghi chú (tóm tắt) | `TNOTE#<topicId>#<createdAt UTC>#<noteId>` | tiêu đề, mô tả 160 ký tự, ngày; Query giảm dần = mới nhất trước (KNOW-1.4) |
+| Thẻ | `TCARD#<topicId>#<noteId>#<cardId>` | nội dung + lịch ôn; sắp theo ghi chú → lưới nhóm theo ghi chú một Query (BE-10). Xoá ghi chú giữ thẻ (CARD-1.4) |
+| Con trỏ thẻ | `CARDREF#<cardId>` | topicId, noteId để tìm thẻ theo id |
 
-Ghi chú 200 khối có thể vượt 400 KB một item: BE-05 sẽ quyết định chia nội dung (item `NOTE#<id>#PART#<n>`).
+Ghi nhiều item dùng `store.Transact` (TransactWriteItems) **chỉ trong một partition**, có điều kiện (tồn tại / chưa tồn tại / đúng phiên bản).
+Không dùng GSI. Khối `trap` = khung "Bẫy"; `**…**` trong text = in đậm (đã cập nhật OpenAPI).
 
 ### `family-hub-user-family` (dùng chung)
 

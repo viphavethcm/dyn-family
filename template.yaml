@@ -201,7 +201,8 @@ Resources:
                   Fn::GetAtt: [UserPersonalityLogGroup, Arn]
               - Sid: OwnTableItems
                 Effect: Allow
-                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:DeleteItem, dynamodb:Query]
+                # ConditionCheckItem: note/card writes are transactions (topic/note must exist).
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:DeleteItem, dynamodb:Query, dynamodb:ConditionCheckItem]
                 Resource:
                   Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-user-personality
               - Sid: ReadProductConfig

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"strconv"
 	"strings"
@@ -125,6 +126,42 @@ func (m *Memory) check(p Partition, sk string, c Condition) error {
 		}
 	case c.MustExist && !exists:
 		return ErrConditionFailed
+	}
+	return nil
+}
+
+func (m *Memory) Transact(_ context.Context, p Partition, ops []TxOp) error {
+	if !p.valid() {
+		return errors.New("store: empty partition")
+	}
+	encoded := make([]map[string]types.AttributeValue, len(ops))
+	for i, op := range ops {
+		if op.Put != nil && !op.Delete && !op.Check {
+			av, err := encodeItem(p, op.SK, op.Put)
+			if err != nil {
+				return err
+			}
+			encoded[i] = av
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, op := range ops {
+		if err := m.check(p, op.SK, op.Cond); err != nil {
+			return err
+		}
+	}
+	for i, op := range ops {
+		switch {
+		case op.Check:
+		case op.Delete:
+			delete(m.items[p.pk], op.SK)
+		default:
+			if m.items[p.pk] == nil {
+				m.items[p.pk] = map[string]map[string]types.AttributeValue{}
+			}
+			m.items[p.pk][op.SK] = encoded[i]
+		}
 	}
 	return nil
 }
