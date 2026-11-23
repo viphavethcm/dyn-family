@@ -41,9 +41,15 @@ type cardItem struct {
 	FirstReviewedAt *string `dynamodbav:"firstReviewedAt"`
 	// LastReviewID: only the latest grade can be undone (REV-2.3).
 	LastReviewID *string `dynamodbav:"lastReviewId"`
-	Version      int64   `dynamodbav:"version"`
-	CreatedAt    string  `dynamodbav:"createdAt"`
-	UpdatedAt    string  `dynamodbav:"updatedAt"`
+	// Vocabulary cards (BE-18): Front is the word, WhatToDo the meaning.
+	Kind               string  `dynamodbav:"kind,omitempty"`
+	Phonetic           *string `dynamodbav:"phonetic,omitempty"`
+	Example            *string `dynamodbav:"example,omitempty"`
+	ExampleTranslation *string `dynamodbav:"exampleTranslation,omitempty"`
+	PhotoKey           *string `dynamodbav:"photoKey,omitempty"`
+	Version            int64   `dynamodbav:"version"`
+	CreatedAt          string  `dynamodbav:"createdAt"`
+	UpdatedAt          string  `dynamodbav:"updatedAt"`
 }
 
 // cardRef is CARDREF#<card>: finds a card by id for PUT/DELETE /cards/{id}.
@@ -71,9 +77,15 @@ type Card struct {
 	LastReviewedAt  *string `json:"lastReviewedAt"`
 	FirstReviewedAt *string `json:"firstReviewedAt"`
 	LastReviewID    *string `json:"lastReviewId"`
-	Version         int64   `json:"version"`
-	CreatedAt       string  `json:"createdAt"`
-	UpdatedAt       string  `json:"updatedAt"`
+	// "note" or "vocab" (BE-18) and the vocabulary fields.
+	Kind               string  `json:"kind"`
+	Phonetic           *string `json:"phonetic"`
+	Example            *string `json:"example"`
+	ExampleTranslation *string `json:"exampleTranslation"`
+	PhotoURL           *string `json:"photoUrl"`
+	Version            int64   `json:"version"`
+	CreatedAt          string  `json:"createdAt"`
+	UpdatedAt          string  `json:"updatedAt"`
 }
 
 func cardPrefixForTopic(topicID string) string { return topicCardPrefix + topicID + "#" }
@@ -101,7 +113,8 @@ func (s *Service) toCard(c cardItem, noteTitle *string) Card {
 		ID: c.ID, TopicID: c.TopicID, NoteID: c.NoteID, NoteTitle: noteTitle, NoteDeleted: noteTitle == nil,
 		Front: c.Front, WhatToDo: c.WhatToDo, Keywords: c.Keywords, Pitfalls: c.Pitfalls,
 		Status: st, Due: due, Step: c.Step, IntervalDays: c.IntervalDays, NextReviewDate: c.NextReviewDate,
-		LastReviewedAt: c.LastReviewedAt, FirstReviewedAt: c.FirstReviewedAt, LastReviewID: c.LastReviewID, Version: c.Version, CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt,
+		LastReviewedAt: c.LastReviewedAt, FirstReviewedAt: c.FirstReviewedAt, LastReviewID: c.LastReviewID, Version: c.Version,
+		Kind: kindOf(c), Phonetic: c.Phonetic, Example: c.Example, ExampleTranslation: c.ExampleTranslation, PhotoURL: s.photoURL(c.PhotoKey), CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt,
 	}
 }
 
@@ -210,6 +223,10 @@ func (s *Service) loadCard(c *gin.Context) (cardItem, bool) {
 }
 
 func (s *Service) noteTitle(c *gin.Context, noteID string) *string {
+	if noteID == vocabNoteID {
+		title := vocabGroupTitle
+		return &title
+	}
 	var n noteItem
 	if s.Store.Get(c.Request.Context(), store.ForUser(web.Identity(c)), noteKey(noteID), &n) != nil {
 		return nil

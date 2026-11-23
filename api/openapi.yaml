@@ -890,6 +890,70 @@ paths:
               example: { code: AUTH_LOCKED, message: "Thử lại sau 15 phút" }
         '500': { $ref: '#/components/responses/InternalError' }
 
+  /v1/vocab/photos:
+    post:
+      tags: [cards]
+      operationId: newVocabPhoto
+      summary: Xin chỗ tải ảnh cho thẻ từ vựng
+      description: Như `POST /v1/goals/photos` nhưng khoá `vocab/<uuid>.jpg` (BE-18).
+      x-ticket: BE-18
+      x-uac: [CARD-3.1]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '201':
+          description: Chỗ tải lên
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GoalPhotoUpload' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /v1/topics/{id}/vocab:
+    parameters:
+      - $ref: '#/components/parameters/TopicId'
+    post:
+      tags: [cards]
+      operationId: createVocab
+      summary: Thêm thẻ từ vựng vào chủ đề
+      description: |
+        Thẻ từ vựng không gắn ghi chú; lưới thẻ gom vào nhóm "Từ vựng" (`noteId = vocab`). Mặt trước là từ và phiên âm,
+        mặt sau là nghĩa, ví dụ và câu dịch; ảnh tuỳ chọn (CARD-3.1, CARD-3.2).
+      x-ticket: BE-18
+      x-uac: [CARD-3.1, CARD-3.2]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, word, meaning]
+              additionalProperties: false
+              properties:
+                id: { type: string, format: uuid }
+                word: { type: string, minLength: 1, maxLength: 100 }
+                phonetic: { type: string, maxLength: 100, nullable: true }
+                meaning: { type: string, minLength: 1, maxLength: 300 }
+                example: { type: string, maxLength: 500, nullable: true }
+                exampleTranslation: { type: string, maxLength: 500, nullable: true }
+                photoKey: { type: string, nullable: true, description: "Từ POST /v1/vocab/photos, đã tải lên" }
+      responses:
+        '201':
+          description: Đã tạo
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Card' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/IdempotencyKeyReused' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
   /v1/quotes:
     get:
       tags: [dashboard]
@@ -1354,6 +1418,11 @@ components:
         lastReviewedAt: { type: string, format: date-time, nullable: true }
         firstReviewedAt: { type: string, format: date-time, nullable: true, description: "Lần chấm đầu; app đếm thẻ mới đã mở hôm nay (tối đa 10)" }
         lastReviewId: { type: string, format: uuid, nullable: true, description: "Lần chấm gần nhất, hoàn tác được" }
+        kind: { type: string, enum: [note, vocab], description: "vocab = thẻ từ vựng (BE-18)" }
+        phonetic: { type: string, nullable: true }
+        example: { type: string, nullable: true, description: "Từ được tô đậm khi ôn" }
+        exampleTranslation: { type: string, nullable: true }
+        photoUrl: { type: string, format: uri, nullable: true, description: "Presigned GET 15 phút" }
         version: { type: integer, minimum: 1 }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }

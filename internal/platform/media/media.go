@@ -19,6 +19,8 @@ import (
 const (
 	// Prefix of every goal photo.
 	DreamsPrefix = "dreams/"
+	// Prefix of every vocabulary picture (BE-18).
+	VocabPrefix = "vocab/"
 	// ContentType is the only type accepted (the app sends JPEG).
 	ContentType = "image/jpeg"
 	// MaxBytes caps one upload.

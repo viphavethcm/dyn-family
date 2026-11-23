@@ -17,6 +17,7 @@ import (
 	"family-hub/internal/platform/clock"
 	"family-hub/internal/platform/idempotency"
 	"family-hub/internal/platform/logx"
+	"family-hub/internal/platform/media"
 	"family-hub/internal/platform/store"
 	"family-hub/internal/platform/web"
 	"family-hub/internal/platform/web/webtest"
@@ -36,6 +37,7 @@ type harness struct {
 	engine *gin.Engine
 	store  *store.Memory
 	clock  *movable
+	media  *media.Memory
 }
 
 func newHarness(t *testing.T) *harness {
@@ -44,11 +46,12 @@ func newHarness(t *testing.T) *harness {
 	clk := &movable{t: time.Date(2026, 11, 22, 9, 0, 0, 0, clock.Location)}
 	log := logx.New(&bytes.Buffer{}, slog.LevelDebug)
 	r := web.New(log)
+	photos := media.NewMemory()
 	NewService(idempotency.Options{
 		Store: st, Clock: clk, Log: log,
 		TTL: func(context.Context) time.Duration { return time.Hour },
-	}).Register(r)
-	return &harness{engine: r, store: st, clock: clk}
+	}, photos).Register(r)
+	return &harness{engine: r, store: st, clock: clk, media: photos}
 }
 
 func (h *harness) do(t *testing.T, who authctx.Identity, method, path string, body any) webtest.Response {

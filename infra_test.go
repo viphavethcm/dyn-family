@@ -152,7 +152,7 @@ func statements(d doc) []doc {
 // Documented wildcard exceptions (docs/BACKEND_BRIEF.md, "Ngoại lệ S5").
 var appWildcards = []*regexp.Regexp{
 	regexp.MustCompile(`:log-group:/aws/lambda/family-hub-[a-z-]+:log-stream:\*$`),
-	regexp.MustCompile(`:s3:::family-hub-media/dreams/\*$`),
+	regexp.MustCompile(`:s3:::family-hub-media/(dreams|vocab)/\*$`),
 }
 
 var pipelineWildcards = append([]*regexp.Regexp{
@@ -532,7 +532,7 @@ func TestRoutesMatchCodeTemplateAndOpenAPI(t *testing.T) {
 	opts := idempotency.Options{Store: store.NewMemory(), Clock: clock.System{}, TTL: func(context.Context) time.Duration { return time.Hour }, Log: logx.New(&bytes.Buffer{}, slog.LevelError)}
 	code := map[string][]string{
 		"UserFunction":            ginKeys((&user.Service{}).Register),
-		"UserPersonalityFunction": ginKeys(personality.NewService(opts).Register),
+		"UserPersonalityFunction": ginKeys(personality.NewService(opts, nil).Register),
 		"UserFamilyFunction":      ginKeys(family.NewService(opts, nil, nil).Register),
 		"UserAuthorizerFunction":  {},
 	}

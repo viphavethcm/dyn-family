@@ -8,6 +8,7 @@ import (
 
 	"family-hub/internal/platform/clock"
 	"family-hub/internal/platform/idempotency"
+	"family-hub/internal/platform/media"
 	"family-hub/internal/platform/store"
 	"family-hub/internal/platform/web"
 )
@@ -16,6 +17,8 @@ import (
 type Service struct {
 	Store store.Store
 	Clock clock.Clock
+	// Media signs vocabulary picture uploads and reads (BE-18).
+	Media media.Store
 
 	// writes wraps POST/PUT handlers (Idempotency-Key required).
 	writes gin.HandlerFunc
@@ -24,11 +27,11 @@ type Service struct {
 }
 
 // NewService builds the service from idempotency options.
-func NewService(o idempotency.Options) *Service {
+func NewService(o idempotency.Options, photos media.Store) *Service {
 	writes, deletes := o, o
 	writes.Required, deletes.Required = true, false
 	return &Service{
-		Store: o.Store, Clock: o.Clock,
+		Store: o.Store, Clock: o.Clock, Media: photos,
 		writes: idempotency.Middleware(writes), deletes: idempotency.Middleware(deletes),
 	}
 }
@@ -51,6 +54,9 @@ func (s *Service) Register(r *gin.Engine) {
 	v1.GET("/topics/:id/cards", s.listCards)
 	v1.PUT("/cards/:id", s.writes, s.updateCard)
 	v1.DELETE("/cards/:id", s.deletes, s.deleteCard)
+
+	v1.POST("/vocab/photos", s.writes, s.newVocabPhoto) // BE-18
+	v1.POST("/topics/:id/vocab", s.writes, s.createVocab)
 
 	v1.POST("/reviews", s.writes, s.createReview)
 	v1.DELETE("/reviews/:id", s.deletes, s.undoReview)

@@ -211,6 +211,12 @@ Resources:
                 Action: [dynamodb:Query]
                 Resource:
                   Fn::GetAtt: [ProductConfigTable, Arn]
+              # Signs presigned upload/read URLs for vocabulary pictures (BE-18).
+              - Sid: VocabPhotos
+                Effect: Allow
+                Action: [s3:PutObject, s3:GetObject]
+                Resource:
+                  Fn::Sub: arn:${AWS::Partition}:s3:::family-hub-media/vocab/*
 
   UserFamilyRole:
     Type: AWS::IAM::Role
@@ -340,6 +346,7 @@ Resources:
           LOG_LEVEL:
             Ref: LogLevel
           TABLE_NAME: family-hub-user-personality # shared with the other stage (data.yaml)
+          MEDIA_BUCKET: family-hub-media # vocabulary pictures, shared with the other stage (data.yaml)
           CONFIG_TABLE_NAME:
             Ref: ProductConfigTable
       Events:
@@ -376,6 +383,12 @@ Resources:
         DeleteCard:
           Type: HttpApi
           Properties: { ApiId: { Ref: IngressApi }, Method: DELETE, Path: "/v1/cards/{id}" }
+        NewVocabPhoto:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: POST, Path: /v1/vocab/photos }
+        CreateVocab:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: POST, Path: "/v1/topics/{id}/vocab" }
         CreateReview:
           Type: HttpApi
           Properties: { ApiId: { Ref: IngressApi }, Method: POST, Path: "/v1/reviews" }
