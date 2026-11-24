@@ -96,6 +96,7 @@ type Store interface {
 	Delete(ctx context.Context, p Partition, sk string, cond Condition) error
 	Query(ctx context.Context, p Partition, skPrefix string, opts QueryOptions) (Page, error)
 	Count(ctx context.Context, p Partition, skPrefix string) (int, error)
+	IndexStore
 }
 
 func encodeItem(p Partition, sk string, item any) (map[string]types.AttributeValue, error) {
@@ -106,6 +107,7 @@ func encodeItem(p Partition, sk string, item any) (map[string]types.AttributeVal
 	// Keys always come from the partition, overriding anything the item carried.
 	av[AttrPK] = &types.AttributeValueMemberS{Value: p.pk}
 	av[AttrSK] = &types.AttributeValueMemberS{Value: sk}
+	keepOwnIndex(p, av)
 	return av, nil
 }
 

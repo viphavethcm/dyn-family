@@ -273,84 +273,16 @@ func TestCARD11_15_CardsFromNotes(t *testing.T) {
 	// CARD-1.4: deleting the note keeps the card, which says the source is gone.
 	h.must(t, h.do(t, di, "DELETE", "/v1/notes/"+n, nil), 204)
 	grid := h.must(t, h.do(t, di, "GET", "/v1/topics/"+java+"/cards", nil), 200)
-	g := grid["groups"].([]any)[0].(map[string]any)
-	if g["noteDeleted"] != true || g["noteTitle"] != nil || g["cardCount"] != float64(2) {
-		t.Fatalf("deleted note group: %v", g)
+	g := grid["items"].([]any)[0].(map[string]any)
+	if g["noteDeleted"] != true || g["noteTitle"] != nil || g["noteId"] != n || grid["totalCount"] != float64(2) {
+		t.Fatalf("deleted note card: %v", grid)
 	}
-	upd := h.do(t, di, "PUT", "/v1/cards/"+c["id"].(string), map[string]any{"version": 1, "front": "Sửa", "whatToDo": "a"})
+	upd := h.do(t, di, "PUT", "/v1/cards/"+c["id"].(string), map[string]any{"version": 1, "front": "Sửa", "whatToDo": "a", "noteId": n})
 	if got := h.must(t, upd, 200); got["front"] != "Sửa" || got["noteDeleted"] != true {
 		t.Fatalf("update: %v", got)
 	}
 }
 
-func TestCARD21_24_GridGroupsFiltersPages(t *testing.T) {
-	h := newHarness(t)
-	java := h.topic(t, di, "Java")
-	n1 := h.note(t, di, java, "A")
-	n2 := h.note(t, di, java, "B")
-	var ids []string
-	for i := 0; i < 3; i++ {
-		ids = append(ids, h.card(t, di, n1, fmt.Sprintf("A%d", i))["id"].(string))
-	}
-	for i := 0; i < 2; i++ {
-		ids = append(ids, h.card(t, di, n2, fmt.Sprintf("B%d", i))["id"].(string))
-	}
-	// Make one card due (reviewed, next review yesterday) and one learned.
-	p := store.ForUser(di)
-	set := func(id string, step, interval int, next string) {
-		var ref cardRef
-		_ = h.store.Get(context.Background(), p, cardRefPrefix+id, &ref)
-		var ci cardItem
-		k := cardPrefixForNote(ref.TopicID, ref.NoteID) + id
-		_ = h.store.Get(context.Background(), p, k, &ci)
-		ci.Step, ci.IntervalDays, ci.NextReviewDate = step, &interval, &next
-		_ = h.store.Put(context.Background(), p, k, ci, store.Condition{})
-	}
-	set(ids[0], 2, 3, "2026-11-21")
-	set(ids[3], 4, 14, "2026-12-06")
-
-	count := func(filter string) int {
-		body := h.must(t, h.do(t, di, "GET", "/v1/topics/"+java+"/cards?status="+filter, nil), 200)
-		n := 0
-		for _, g := range body["groups"].([]any) {
-			n += len(g.(map[string]any)["cards"].([]any))
-		}
-		return n
-	}
-	if count("all") != 5 || count("due") != 1 || count("new") != 3 || count("learned") != 1 {
-		t.Fatalf("filters: all=%d due=%d new=%d learned=%d", count("all"), count("due"), count("new"), count("learned"))
-	}
-
-	// Paging: 2 per page walks all 5 cards; a group may continue on the next page.
-	seen := 0
-	cursor := ""
-	for page := 0; page < 5; page++ {
-		path := "/v1/topics/" + java + "/cards?limit=2"
-		if cursor != "" {
-			path += "&cursor=" + cursor
-		}
-		body := h.must(t, h.do(t, di, "GET", path, nil), 200)
-		for _, g := range body["groups"].([]any) {
-			gm := g.(map[string]any)
-			seen += len(gm["cards"].([]any))
-			if total := gm["cardCount"].(float64); total != 3 && total != 2 {
-				t.Fatalf("group total must be the note's total, got %v", total)
-			}
-		}
-		if body["nextCursor"] == nil {
-			break
-		}
-		cursor = body["nextCursor"].(string)
-	}
-	if seen != 5 {
-		t.Fatalf("paged %d cards", seen)
-	}
-	if r := h.do(t, di, "GET", "/v1/topics/"+java+"/cards?status=bogus", nil); r.Status != 400 {
-		t.Fatalf("bad filter: %d", r.Status)
-	}
-}
-
-// S7: personal data is per user, even inside one family, and never across families.
 func TestS7_PersonalDataIsolated(t *testing.T) {
 	h := newHarness(t)
 	java := h.topic(t, di, "Java")

@@ -35,6 +35,7 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/term"
 
+	"family-hub/internal/personality"
 	"family-hub/internal/platform/authctx"
 	"family-hub/internal/platform/clock"
 	"family-hub/internal/platform/config"
@@ -56,6 +57,8 @@ func main() {
 		err = createFamily(ctx, os.Args[2:])
 	case "clear-data":
 		err = clearData(ctx)
+	case "migrate-r1":
+		err = migrateR1(ctx)
 	default:
 		usage()
 	}
@@ -66,7 +69,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: admin keygen -stage <stg|prod> [-rotate]\n       admin create-family -stage <stg|prod> [-phone <phone>] [-name <display name>] [-family <family name>]\n       admin clear-data")
+	fmt.Fprintln(os.Stderr, "usage: admin keygen -stage <stg|prod> [-rotate]\n       admin create-family -stage <stg|prod> [-phone <phone>] [-name <display name>] [-family <family name>]\n       admin clear-data\n       admin migrate-r1   (move MVP 1 cards to the R1 model, safe to repeat)")
 	os.Exit(2)
 }
 
@@ -345,4 +348,15 @@ func clearData(ctx context.Context) error {
 		fmt.Printf("%s: deleted %d items\n", table, deleted)
 	}
 	return nil
+}
+
+// migrateR1 moves MVP 1 cards in family-hub-user-personality to the R1 model.
+func migrateR1(ctx context.Context) error {
+	cfg, err := awsconfig.LoadDefaultConfig(ctx)
+	if err != nil {
+		return err
+	}
+	n, err := personality.MigrateR1(ctx, dynamodb.NewFromConfig(cfg), "family-hub-user-personality")
+	fmt.Printf("moved %d cards\n", n)
+	return err
 }

@@ -13,6 +13,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"family-hub/internal/platform/apierr"
+	"family-hub/internal/platform/clock"
 	"family-hub/internal/platform/store"
 	"family-hub/internal/platform/web"
 )
@@ -24,15 +25,36 @@ const (
 	maxTopicName    = 40
 )
 
+// Topic colours and icons (R1-20.1).
+var (
+	topicColors = []string{"xoai", "dao", "la", "bachha", "troi", "oaihuong", "hong", "cat"}
+	topicIcons  = []string{"coffee", "chat", "db", "nodes", "globe", "rocket", "book", "code", "leaf"}
+)
+
+const defaultIcon = "book"
+
+func oneOf(v string, list []string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
 // Topic is stored as TOPIC#<id>. Counts are not stored: they are counted from
-// the note and card items on read, so they always match the data (KNOW-1.2).
+// the note and card items (and the review index) on read, so they always
+// match the data (KNOW-1.2, R1-20.3).
 type Topic struct {
-	ID        string `dynamodbav:"id" json:"id"`
-	Name      string `dynamodbav:"name" json:"name"`
-	NoteCount int    `dynamodbav:"-" json:"noteCount"`
-	CardCount int    `dynamodbav:"-" json:"cardCount"`
-	CreatedAt string `dynamodbav:"createdAt" json:"createdAt"`
-	UpdatedAt string `dynamodbav:"updatedAt" json:"updatedAt"`
+	ID          string `dynamodbav:"id" json:"id"`
+	Name        string `dynamodbav:"name" json:"name"`
+	Color       string `dynamodbav:"color,omitempty" json:"color"`
+	Icon        string `dynamodbav:"icon,omitempty" json:"icon"`
+	NoteCount   int    `dynamodbav:"-" json:"noteCount"`
+	CardCount   int    `dynamodbav:"-" json:"cardCount"`
+	ReviewCount int    `dynamodbav:"-" json:"reviewCount"`
+	CreatedAt   string `dynamodbav:"createdAt" json:"createdAt"`
+	UpdatedAt   string `dynamodbav:"updatedAt" json:"updatedAt"`
 }
 
 type topicName struct {
@@ -48,8 +70,10 @@ func (s *Service) now() string { return s.Clock.Now().Format(time.RFC3339) }
 
 func (s *Service) createTopic(c *gin.Context) {
 	var req struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
+		ID    string `json:"id"`
+		Name  string `json:"name"`
+		Color string `json:"color"`
+		Icon  string `json:"icon"`
 	}
 	if err := web.DecodeJSON(c, &req); err != nil {
 		web.Fail(c, err)
@@ -68,10 +92,26 @@ func (s *Service) createTopic(c *gin.Context) {
 		web.Fail(c, apierr.Validation("Tên chủ đề tối đa 40 ký tự."))
 		return
 	}
+	if (req.Color != "" && !oneOf(req.Color, topicColors)) || (req.Icon != "" && !oneOf(req.Icon, topicIcons)) {
+		web.Fail(c, apierr.Validation("Màu hoặc biểu tượng không hợp lệ."))
+		return
+	}
 	ctx := c.Request.Context()
 	p := store.ForUser(web.Identity(c))
+	if req.Color == "" {
+		// R1-20.2: next colour in turn by the number of topics already made.
+		n, err := s.Store.Count(ctx, p, topicPrefix)
+		if err != nil {
+			web.Fail(c, err)
+			return
+		}
+		req.Color = topicColors[n%len(topicColors)]
+	}
+	if req.Icon == "" {
+		req.Icon = defaultIcon
+	}
 	now := s.now()
-	t := Topic{ID: req.ID, Name: name, CreatedAt: now, UpdatedAt: now}
+	t := Topic{ID: req.ID, Name: name, Color: req.Color, Icon: req.Icon, CreatedAt: now, UpdatedAt: now}
 	err := s.Store.Transact(ctx, p, []store.TxOp{
 		{SK: topicKey(t.ID), Put: t, Cond: store.Condition{MustNotExist: true}},
 		{SK: topicNamePrefix + nameKey(name), Put: topicName{TopicID: t.ID}, Cond: store.Condition{MustNotExist: true}},
@@ -100,7 +140,27 @@ func (s *Service) listTopics(c *gin.Context) {
 		web.Fail(c, err)
 		return
 	}
+	// R1-20.4: topics from MVP 1 get defaults on read, by creation order.
+	sort.SliceStable(topics, func(i, j int) bool { return topics[i].CreatedAt < topics[j].CreatedAt })
+	today := clock.Today(s.Clock)
+	room, err := s.newRoom(ctx, p, today)
+	if err != nil {
+		web.Fail(c, err)
+		return
+	}
 	for i := range topics {
+		if topics[i].Color == "" {
+			topics[i].Color = topicColors[i%len(topicColors)]
+		}
+		if topics[i].Icon == "" {
+			topics[i].Icon = defaultIcon
+		}
+		review, err := s.topicReviewCount(ctx, p, topics[i].ID, today, room)
+		if err != nil {
+			web.Fail(c, err)
+			return
+		}
+		topics[i].ReviewCount = review
 		notes, err := s.Store.Count(ctx, p, notePrefixForTopic(topics[i].ID))
 		if err != nil {
 			web.Fail(c, err)

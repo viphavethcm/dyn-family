@@ -2,7 +2,6 @@ package personality
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -13,19 +12,15 @@ import (
 
 	"family-hub/internal/platform/apierr"
 	"family-hub/internal/platform/media"
-	"family-hub/internal/platform/store"
 	"family-hub/internal/platform/web"
 )
 
 // Vocabulary cards (BE-18, CARD-3.1/3.2). A vocabulary card belongs to a
-// topic but to no note: it is stored with the pseudo note id "vocab", so the
-// topic's card grid shows it in one "Từ vựng" group and reviews treat it
-// like any card. Front = the word, WhatToDo = the meaning.
+// topic and to no note; reviews treat it like any card.
+// Front = the word, WhatToDo = the meaning.
 const (
-	vocabNoteID     = "vocab"
-	vocabGroupTitle = "Từ vựng"
-	kindNote        = "note"
-	kindVocab       = "vocab"
+	kindNote  = "note"
+	kindVocab = "vocab"
 )
 
 func kindOf(c cardItem) string {
@@ -117,25 +112,13 @@ func (s *Service) createVocab(c *gin.Context) {
 			return
 		}
 	}
-	now := s.Clock.Now().Format(time.RFC3339)
+	now := s.Clock.Now()
 	card := cardItem{
-		ID: req.ID, TopicID: topic.ID, NoteID: vocabNoteID, Front: req.Word, WhatToDo: req.Meaning,
+		ID: req.ID, TopicID: topic.ID, SortKey: newSortKey(now), Front: req.Word, WhatToDo: req.Meaning,
 		Kind: kindVocab, Phonetic: req.Phonetic, Example: req.Example, ExampleTranslation: req.ExampleTranslation,
-		PhotoKey: req.PhotoKey, Version: 1, CreatedAt: now, UpdatedAt: now,
+		PhotoKey: req.PhotoKey, Version: 1, CreatedAt: now.Format(time.RFC3339), UpdatedAt: now.Format(time.RFC3339),
 	}
-	p := store.ForUser(web.Identity(c))
-	err := s.Store.Transact(ctx, p, []store.TxOp{
-		{SK: cardRefPrefix + card.ID, Put: cardRef{TopicID: card.TopicID, NoteID: card.NoteID}, Cond: store.Condition{MustNotExist: true}},
-		{SK: cardKey(card), Put: card, Cond: store.Condition{MustNotExist: true}},
-		{SK: topicKey(topic.ID), Check: true, Cond: store.Condition{MustExist: true}},
-	})
-	if errors.Is(err, store.ErrConditionFailed) {
-		web.Fail(c, apierr.IDConflict)
-		return
+	if s.putNewCard(c, card) {
+		c.JSON(http.StatusCreated, s.toCard(card, s.titles(c)))
 	}
-	if err != nil {
-		web.Fail(c, err)
-		return
-	}
-	c.JSON(http.StatusCreated, s.toCard(card, s.noteTitle(c, vocabNoteID)))
 }

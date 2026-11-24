@@ -1,8 +1,10 @@
 package personality
 
 import (
+	"encoding/base64"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -16,28 +18,42 @@ import (
 	"family-hub/internal/platform/web"
 )
 
+// Cards (R1: BE-22, BE-23). Items in the user's partition:
+//
+//	CARD#<topic>#<sortKey>#<card>  the card; sortKey = creation time, so a
+//	                               topic's cards read in creation order and
+//	                               get a stable number (R1-23.3)
+//	CARDREF#<card>                 points at the card's key (find by id)
+//	NCARD#<note>#<card>            marker: the card is linked to that note;
+//	                               counted for the note's "N thẻ"
+//
+// A card belongs to exactly one topic; the note link is optional and can
+// change (R1-22.5). The card also files itself in the sparse index gsi1
+// under bucket REV#<topic> (see reindex) so review counts and queues never
+// scan every card (R1-21.6).
 const (
-	topicCardPrefix = "TCARD#"
-	cardRefPrefix   = "CARDREF#"
-	learnedDays     = 7 // "đã thuộc" from an interval of 7 days (§3)
+	cardPrefix     = "CARD#"
+	cardRefPrefix  = "CARDREF#"
+	noteCardPrefix = "NCARD#"
+	learnedDays    = 7 // "đã thuộc" from an interval of 7 days (§3)
+	maxListLimit   = 200
 )
 
-// cardItem is TCARD#<topic>#<note>#<card>: grouped by source note so the
-// topic grid reads in one query (BE-10). The note id stays when the note is
-// deleted, so the card keeps its link (CARD-1.4).
+// cardItem is what is stored.
 type cardItem struct {
 	ID             string  `dynamodbav:"id"`
 	TopicID        string  `dynamodbav:"topicId"`
 	NoteID         string  `dynamodbav:"noteId"`
+	SortKey        string  `dynamodbav:"sortKey"`
 	Front          string  `dynamodbav:"front"`
 	WhatToDo       string  `dynamodbav:"whatToDo"`
 	Keywords       *string `dynamodbav:"keywords"`
-	Pitfalls       *string `dynamodbav:"pitfalls"`
+	Pitfalls       *string `dynamodbav:"pitfalls"` // shown as "Note" (R1)
 	Step           int     `dynamodbav:"step"`
 	IntervalDays   *int    `dynamodbav:"intervalDays"`
 	NextReviewDate *string `dynamodbav:"nextReviewDate"`
 	LastReviewedAt *string `dynamodbav:"lastReviewedAt"`
-	// FirstReviewedAt: the app caps new cards at 10 per day (REV-1.5).
+	// FirstReviewedAt: new cards count against the daily cap (REV-1.5).
 	FirstReviewedAt *string `dynamodbav:"firstReviewedAt"`
 	// LastReviewID: only the latest grade can be undone (REV-2.3).
 	LastReviewID *string `dynamodbav:"lastReviewId"`
@@ -50,34 +66,88 @@ type cardItem struct {
 	Version            int64   `dynamodbav:"version"`
 	CreatedAt          string  `dynamodbav:"createdAt"`
 	UpdatedAt          string  `dynamodbav:"updatedAt"`
+	// Sparse review index (gsi1).
+	IndexPK string `dynamodbav:"gsi1pk,omitempty"`
+	IndexSK string `dynamodbav:"gsi1sk,omitempty"`
 }
 
-// cardRef is CARDREF#<card>: finds a card by id for PUT/DELETE /cards/{id}.
+// cardRef is CARDREF#<card>.
 type cardRef struct {
 	TopicID string `dynamodbav:"topicId"`
-	NoteID  string `dynamodbav:"noteId"`
+	Key     string `dynamodbav:"key"`
+}
+
+type noteCardMarker struct {
+	CardID string `dynamodbav:"cardId"`
+}
+
+func cardPrefixForTopic(topicID string) string { return cardPrefix + topicID + "#" }
+func cardKey(c cardItem) string                { return cardPrefixForTopic(c.TopicID) + c.SortKey + "#" + c.ID }
+func noteCardKey(noteID, cardID string) string { return noteCardPrefix + noteID + "#" + cardID }
+func noteCardPrefixFor(noteID string) string   { return noteCardPrefix + noteID + "#" }
+
+// reviewBucket is the gsi1 bucket of a topic's cards.
+func reviewBucket(topicID string) string { return "REV#" + topicID }
+
+// reindex files the card in the index: new cards by creation order
+// ("N#…"), reviewed cards by next review day ("D#…"), so "due today" is a
+// key range and "next new cards" is the head of the N# range.
+func (c *cardItem) reindex(p store.Partition) {
+	c.IndexPK = store.IndexKey(p, reviewBucket(c.TopicID))
+	if c.Step == 0 || c.NextReviewDate == nil {
+		c.IndexSK = "N#" + c.SortKey + "#" + c.ID
+	} else {
+		c.IndexSK = "D#" + *c.NextReviewDate + "#" + c.ID
+	}
+}
+
+// Card states (R1-23.2, §3): new = never reviewed; due = reviewed and the
+// next review is today or earlier; done = interval ≥ 7 days ("đã thuộc");
+// learning = the rest.
+const (
+	stateNew      = "new"
+	stateDue      = "due"
+	stateDone     = "done"
+	stateLearning = "learning"
+)
+
+func stateOf(c cardItem, today string) string {
+	switch {
+	case c.Step == 0:
+		return stateNew
+	case c.NextReviewDate != nil && *c.NextReviewDate <= today:
+		return stateDue
+	case c.IntervalDays != nil && *c.IntervalDays >= learnedDays:
+		return stateDone
+	default:
+		return stateLearning
+	}
 }
 
 // Card is the API shape (OpenAPI Card).
 type Card struct {
-	ID              string  `json:"id"`
-	TopicID         string  `json:"topicId"`
-	NoteID          string  `json:"noteId"`
-	NoteTitle       *string `json:"noteTitle"`
-	NoteDeleted     bool    `json:"noteDeleted"`
-	Front           string  `json:"front"`
-	WhatToDo        string  `json:"whatToDo"`
-	Keywords        *string `json:"keywords"`
-	Pitfalls        *string `json:"pitfalls"`
-	Status          string  `json:"status"`
-	Due             bool    `json:"due"`
-	Step            int     `json:"step"`
-	IntervalDays    *int    `json:"intervalDays"`
-	NextReviewDate  *string `json:"nextReviewDate"`
-	LastReviewedAt  *string `json:"lastReviewedAt"`
-	FirstReviewedAt *string `json:"firstReviewedAt"`
-	LastReviewID    *string `json:"lastReviewId"`
-	// "note" or "vocab" (BE-18) and the vocabulary fields.
+	ID string `json:"id"`
+	// Number is the card's place in its topic by creation (R1-23.3); 0 when
+	// the response is not a topic list.
+	Number      int     `json:"number,omitempty"`
+	TopicID     string  `json:"topicId"`
+	NoteID      *string `json:"noteId"`
+	NoteTitle   *string `json:"noteTitle"`
+	NoteDeleted bool    `json:"noteDeleted"`
+	Front       string  `json:"front"`
+	WhatToDo    string  `json:"whatToDo"`
+	Keywords    *string `json:"keywords"`
+	Pitfalls    *string `json:"pitfalls"`
+	// State is new, due, done or learning; Status/Due are kept for older apps.
+	State              string  `json:"state"`
+	Status             string  `json:"status"`
+	Due                bool    `json:"due"`
+	Step               int     `json:"step"`
+	IntervalDays       *int    `json:"intervalDays"`
+	NextReviewDate     *string `json:"nextReviewDate"`
+	LastReviewedAt     *string `json:"lastReviewedAt"`
+	FirstReviewedAt    *string `json:"firstReviewedAt"`
+	LastReviewID       *string `json:"lastReviewId"`
 	Kind               string  `json:"kind"`
 	Phonetic           *string `json:"phonetic"`
 	Example            *string `json:"example"`
@@ -88,34 +158,57 @@ type Card struct {
 	UpdatedAt          string  `json:"updatedAt"`
 }
 
-func cardPrefixForTopic(topicID string) string { return topicCardPrefix + topicID + "#" }
-func cardPrefixForNote(topicID, noteID string) string {
-	return cardPrefixForTopic(topicID) + noteID + "#"
-}
-func cardKey(c cardItem) string { return cardPrefixForNote(c.TopicID, c.NoteID) + c.ID }
-
-// status per §3: new = never reviewed; learned = interval ≥ 7 days;
-// due = reviewed at least once and the next review is today or earlier.
-func status(c cardItem, today string) (string, bool) {
-	if c.Step == 0 {
-		return "new", false
-	}
-	due := c.NextReviewDate != nil && *c.NextReviewDate <= today
-	if c.IntervalDays != nil && *c.IntervalDays >= learnedDays {
-		return "learned", due
-	}
-	return "learning", due
+// noteTitles resolves note titles once per request.
+type noteTitles struct {
+	s     *Service
+	c     *gin.Context
+	cache map[string]*string
 }
 
-func (s *Service) toCard(c cardItem, noteTitle *string) Card {
-	st, due := status(c, clock.Today(s.Clock))
-	return Card{
-		ID: c.ID, TopicID: c.TopicID, NoteID: c.NoteID, NoteTitle: noteTitle, NoteDeleted: noteTitle == nil,
-		Front: c.Front, WhatToDo: c.WhatToDo, Keywords: c.Keywords, Pitfalls: c.Pitfalls,
-		Status: st, Due: due, Step: c.Step, IntervalDays: c.IntervalDays, NextReviewDate: c.NextReviewDate,
-		LastReviewedAt: c.LastReviewedAt, FirstReviewedAt: c.FirstReviewedAt, LastReviewID: c.LastReviewID, Version: c.Version,
-		Kind: kindOf(c), Phonetic: c.Phonetic, Example: c.Example, ExampleTranslation: c.ExampleTranslation, PhotoURL: s.photoURL(c.PhotoKey), CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt,
+func (s *Service) titles(c *gin.Context) *noteTitles {
+	return &noteTitles{s: s, c: c, cache: map[string]*string{}}
+}
+
+// of returns the title, or nil when the note is gone.
+func (t *noteTitles) of(noteID string) *string {
+	if v, ok := t.cache[noteID]; ok {
+		return v
 	}
+	var n noteItem
+	var title *string
+	if t.s.Store.Get(t.c.Request.Context(), store.ForUser(web.Identity(t.c)), noteKey(noteID), &n) == nil {
+		title = &n.Title
+	}
+	t.cache[noteID] = title
+	return title
+}
+
+func (s *Service) toCard(c cardItem, titles *noteTitles) Card {
+	today := clock.Today(s.Clock)
+	state := stateOf(c, today)
+	status := "learning"
+	switch {
+	case c.Step == 0:
+		status = "new"
+	case c.IntervalDays != nil && *c.IntervalDays >= learnedDays:
+		status = "learned"
+	}
+	out := Card{
+		ID: c.ID, TopicID: c.TopicID, Front: c.Front, WhatToDo: c.WhatToDo, Keywords: c.Keywords, Pitfalls: c.Pitfalls,
+		State: state, Status: status, Due: state == stateDue, Step: c.Step, IntervalDays: c.IntervalDays,
+		NextReviewDate: c.NextReviewDate, LastReviewedAt: c.LastReviewedAt, FirstReviewedAt: c.FirstReviewedAt,
+		LastReviewID: c.LastReviewID, Kind: kindOf(c), Phonetic: c.Phonetic, Example: c.Example,
+		ExampleTranslation: c.ExampleTranslation, PhotoURL: s.photoURL(c.PhotoKey),
+		Version: c.Version, CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt,
+	}
+	// R1-22.6: no note ever (noteId null) vs. the note was deleted.
+	if c.NoteID != "" {
+		id := c.NoteID
+		out.NoteID = &id
+		out.NoteTitle = titles.of(c.NoteID)
+		out.NoteDeleted = out.NoteTitle == nil
+	}
+	return out
 }
 
 type cardInput struct {
@@ -123,6 +216,7 @@ type cardInput struct {
 	WhatToDo string  `json:"whatToDo"`
 	Keywords *string `json:"keywords"`
 	Pitfalls *string `json:"pitfalls"`
+	NoteID   *string `json:"noteId"`
 }
 
 func optional(s *string) *string {
@@ -136,10 +230,10 @@ func optional(s *string) *string {
 	return &t
 }
 
-// validate: front and "Làm gì" required, keywords and pitfalls optional (CARD-1.2).
+// validate: front and "Làm gì" required, keywords and Note optional (R1-22.3).
 func (in *cardInput) validate() error {
 	in.Front, in.WhatToDo = strings.TrimSpace(in.Front), strings.TrimSpace(in.WhatToDo)
-	in.Keywords, in.Pitfalls = optional(in.Keywords), optional(in.Pitfalls)
+	in.Keywords, in.Pitfalls, in.NoteID = optional(in.Keywords), optional(in.Pitfalls), optional(in.NoteID)
 	switch {
 	case in.Front == "":
 		return apierr.Validation("Mặt trước không được để trống.")
@@ -152,89 +246,140 @@ func (in *cardInput) validate() error {
 	case in.Keywords != nil && utf8.RuneCountInString(*in.Keywords) > 300:
 		return apierr.Validation("Từ khóa tối đa 300 ký tự.")
 	case in.Pitfalls != nil && utf8.RuneCountInString(*in.Pitfalls) > 1000:
-		return apierr.Validation("Phần \"Bẫy\" tối đa 1000 ký tự.")
+		return apierr.Validation("Phần \"Note\" tối đa 1000 ký tự.")
 	}
 	return nil
 }
 
-// createCard: the topic comes from the source note (CARD-1.1); a new card is
-// "new" (CARD-1.5); call again for the next card of the same note (CARD-1.3).
-func (s *Service) createCard(c *gin.Context) {
-	var req struct {
-		ID string `json:"id"`
-		cardInput
+// noteForCard checks an optional note link: it must exist and be in the
+// card's topic (R1-22.4).
+func (s *Service) noteForCard(c *gin.Context, noteID *string, topicID string) (string, bool) {
+	if noteID == nil {
+		return "", true
 	}
-	if err := web.DecodeJSON(c, &req); err != nil {
-		web.Fail(c, err)
-		return
+	var n noteItem
+	if err := s.Store.Get(c.Request.Context(), store.ForUser(web.Identity(c)), noteKey(*noteID), &n); err != nil {
+		web.Fail(c, apierr.Validation("Ghi chú gắn với thẻ không tồn tại."))
+		return "", false
 	}
-	if _, err := uuid.Parse(req.ID); err != nil {
-		web.Fail(c, apierr.Validation("Mã thẻ không hợp lệ."))
-		return
+	if n.TopicID != topicID {
+		web.Fail(c, apierr.Validation("Ghi chú gắn với thẻ phải cùng chủ đề."))
+		return "", false
 	}
-	if err := req.validate(); err != nil {
-		web.Fail(c, err)
-		return
-	}
-	ctx := c.Request.Context()
+	return n.ID, true
+}
+
+func newSortKey(t time.Time) string { return t.UTC().Format(sortKeyLayout) }
+
+// putNewCard writes card, ref, optional note marker and the topic check.
+func (s *Service) putNewCard(c *gin.Context, card cardItem) bool {
 	p := store.ForUser(web.Identity(c))
-	var note noteItem
-	if err := s.Store.Get(ctx, p, noteKey(c.Param("id")), &note); err != nil {
-		web.Fail(c, notFound(err))
-		return
-	}
-	now := s.Clock.Now().Format(time.RFC3339)
-	card := cardItem{
-		ID: req.ID, TopicID: note.TopicID, NoteID: note.ID, Front: req.Front, WhatToDo: req.WhatToDo,
-		Keywords: req.Keywords, Pitfalls: req.Pitfalls, Version: 1, CreatedAt: now, UpdatedAt: now,
-	}
-	err := s.Store.Transact(ctx, p, []store.TxOp{
-		{SK: cardRefPrefix + card.ID, Put: cardRef{TopicID: card.TopicID, NoteID: card.NoteID}, Cond: store.Condition{MustNotExist: true}},
+	card.reindex(p)
+	ops := []store.TxOp{
+		{SK: cardRefPrefix + card.ID, Put: cardRef{TopicID: card.TopicID, Key: cardKey(card)}, Cond: store.Condition{MustNotExist: true}},
 		{SK: cardKey(card), Put: card, Cond: store.Condition{MustNotExist: true}},
-		{SK: noteKey(note.ID), Check: true, Cond: store.Condition{MustExist: true}},
-	})
+		{SK: topicKey(card.TopicID), Check: true, Cond: store.Condition{MustExist: true}},
+	}
+	if card.NoteID != "" {
+		ops = append(ops, store.TxOp{SK: noteCardKey(card.NoteID, card.ID), Put: noteCardMarker{CardID: card.ID}})
+	}
+	err := s.Store.Transact(c.Request.Context(), p, ops)
 	if errors.Is(err, store.ErrConditionFailed) {
 		web.Fail(c, apierr.IDConflict)
-		return
+		return false
 	}
 	if err != nil {
 		web.Fail(c, err)
+		return false
+	}
+	return true
+}
+
+func (s *Service) newCard(c *gin.Context, topicID string, req cardInput, id string) {
+	noteID, ok := s.noteForCard(c, req.NoteID, topicID)
+	if !ok {
 		return
 	}
-	title := note.Title
-	c.JSON(http.StatusCreated, s.toCard(card, &title))
+	now := s.Clock.Now()
+	card := cardItem{
+		ID: id, TopicID: topicID, NoteID: noteID, SortKey: newSortKey(now), Front: req.Front, WhatToDo: req.WhatToDo,
+		Keywords: req.Keywords, Pitfalls: req.Pitfalls, Version: 1,
+		CreatedAt: now.Format(time.RFC3339), UpdatedAt: now.Format(time.RFC3339),
+	}
+	if s.putNewCard(c, card) {
+		c.JSON(http.StatusCreated, s.toCard(card, s.titles(c)))
+	}
+}
+
+type createCardRequest struct {
+	ID string `json:"id"`
+	cardInput
+}
+
+func decodeCreateCard(c *gin.Context) (createCardRequest, bool) {
+	var req createCardRequest
+	if err := web.DecodeJSON(c, &req); err != nil {
+		web.Fail(c, err)
+		return req, false
+	}
+	if _, err := uuid.Parse(req.ID); err != nil {
+		web.Fail(c, apierr.Validation("Mã thẻ không hợp lệ."))
+		return req, false
+	}
+	if err := req.validate(); err != nil {
+		web.Fail(c, err)
+		return req, false
+	}
+	return req, true
+}
+
+// createTopicCard: POST /topics/{id}/cards, the note is optional (R1-22.2).
+func (s *Service) createTopicCard(c *gin.Context) {
+	req, ok := decodeCreateCard(c)
+	if !ok {
+		return
+	}
+	topic, ok := s.requireTopic(c, c.Param("id"))
+	if !ok {
+		return
+	}
+	s.newCard(c, topic.ID, req.cardInput, req.ID)
+}
+
+// createCard: POST /notes/{id}/cards, the topic comes from the note (CARD-1.1).
+func (s *Service) createCard(c *gin.Context) {
+	req, ok := decodeCreateCard(c)
+	if !ok {
+		return
+	}
+	var note noteItem
+	if err := s.Store.Get(c.Request.Context(), store.ForUser(web.Identity(c)), noteKey(c.Param("id")), &note); err != nil {
+		web.Fail(c, notFound(err))
+		return
+	}
+	req.NoteID = &note.ID
+	s.newCard(c, note.TopicID, req.cardInput, req.ID)
 }
 
 // loadCard finds a card by id, or answers 404.
-func (s *Service) loadCard(c *gin.Context) (cardItem, bool) {
+func (s *Service) loadCard(c *gin.Context, id string) (cardItem, bool) {
 	ctx := c.Request.Context()
 	p := store.ForUser(web.Identity(c))
 	var ref cardRef
-	if err := s.Store.Get(ctx, p, cardRefPrefix+c.Param("id"), &ref); err != nil {
+	if err := s.Store.Get(ctx, p, cardRefPrefix+id, &ref); err != nil {
 		web.Fail(c, notFound(err))
 		return cardItem{}, false
 	}
 	var card cardItem
-	if err := s.Store.Get(ctx, p, cardPrefixForNote(ref.TopicID, ref.NoteID)+c.Param("id"), &card); err != nil {
+	if err := s.Store.Get(ctx, p, ref.Key, &card); err != nil {
 		web.Fail(c, notFound(err))
 		return cardItem{}, false
 	}
 	return card, true
 }
 
-func (s *Service) noteTitle(c *gin.Context, noteID string) *string {
-	if noteID == vocabNoteID {
-		title := vocabGroupTitle
-		return &title
-	}
-	var n noteItem
-	if s.Store.Get(c.Request.Context(), store.ForUser(web.Identity(c)), noteKey(noteID), &n) != nil {
-		return nil
-	}
-	return &n.Title
-}
-
-// updateCard edits the text; the review schedule is untouched.
+// updateCard edits the text and may change or remove the note link
+// (R1-22.5); the review schedule is untouched.
 func (s *Service) updateCard(c *gin.Context) {
 	var req struct {
 		Version int64 `json:"version"`
@@ -248,21 +393,42 @@ func (s *Service) updateCard(c *gin.Context) {
 		web.Fail(c, err)
 		return
 	}
-	cur, ok := s.loadCard(c)
+	cur, ok := s.loadCard(c, c.Param("id"))
 	if !ok {
 		return
 	}
+	titles := s.titles(c)
 	if cur.Version != req.Version {
-		web.Fail(c, apierr.VersionConflict.With("current", s.toCard(cur, s.noteTitle(c, cur.NoteID))))
+		web.Fail(c, apierr.VersionConflict.With("current", s.toCard(cur, titles)))
 		return
 	}
+	noteID := cur.NoteID
+	// Keeping a link to a deleted note is allowed (R1-22.6); a new link is checked.
+	if req.NoteID == nil {
+		noteID = ""
+	} else if *req.NoteID != cur.NoteID {
+		if noteID, ok = s.noteForCard(c, req.NoteID, cur.TopicID); !ok {
+			return
+		}
+	}
+	p := store.ForUser(web.Identity(c))
 	next := cur
 	next.Front, next.WhatToDo, next.Keywords, next.Pitfalls = req.Front, req.WhatToDo, req.Keywords, req.Pitfalls
-	next.Version, next.UpdatedAt = cur.Version+1, s.now()
-	err := s.Store.Put(c.Request.Context(), store.ForUser(web.Identity(c)), cardKey(next), next, store.Condition{ExpectedVersion: store.Version(cur.Version)})
+	next.NoteID, next.Version, next.UpdatedAt = noteID, cur.Version+1, s.now()
+	next.reindex(p)
+	ops := []store.TxOp{{SK: cardKey(next), Put: next, Cond: store.Condition{ExpectedVersion: store.Version(cur.Version)}}}
+	if cur.NoteID != next.NoteID {
+		if cur.NoteID != "" {
+			ops = append(ops, store.TxOp{SK: noteCardKey(cur.NoteID, cur.ID), Delete: true})
+		}
+		if next.NoteID != "" {
+			ops = append(ops, store.TxOp{SK: noteCardKey(next.NoteID, next.ID), Put: noteCardMarker{CardID: next.ID}})
+		}
+	}
+	err := s.Store.Transact(c.Request.Context(), p, ops)
 	if errors.Is(err, store.ErrConditionFailed) {
-		if latest, ok := s.loadCard(c); ok {
-			web.Fail(c, apierr.VersionConflict.With("current", s.toCard(latest, s.noteTitle(c, latest.NoteID))))
+		if latest, ok := s.loadCard(c, cur.ID); ok {
+			web.Fail(c, apierr.VersionConflict.With("current", s.toCard(latest, titles)))
 		}
 		return
 	}
@@ -270,122 +436,119 @@ func (s *Service) updateCard(c *gin.Context) {
 		web.Fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, s.toCard(next, s.noteTitle(c, next.NoteID)))
+	c.JSON(http.StatusOK, s.toCard(next, titles))
 }
 
 func (s *Service) deleteCard(c *gin.Context) {
-	card, ok := s.loadCard(c)
+	card, ok := s.loadCard(c, c.Param("id"))
 	if !ok {
 		return
 	}
-	err := s.Store.Transact(c.Request.Context(), store.ForUser(web.Identity(c)), []store.TxOp{
+	ops := []store.TxOp{
 		{SK: cardKey(card), Delete: true, Cond: store.Condition{MustExist: true}},
 		{SK: cardRefPrefix + card.ID, Delete: true},
-	})
-	if err != nil {
+	}
+	if card.NoteID != "" {
+		ops = append(ops, store.TxOp{SK: noteCardKey(card.NoteID, card.ID), Delete: true})
+	}
+	if err := s.Store.Transact(c.Request.Context(), store.ForUser(web.Identity(c)), ops); err != nil {
 		web.Fail(c, notFound(err))
 		return
 	}
 	c.Status(http.StatusNoContent)
 }
 
-// CardGroup is the cards of one source note (CARD-2.1).
-type CardGroup struct {
-	NoteID      string  `json:"noteId"`
-	NoteTitle   *string `json:"noteTitle"`
-	NoteDeleted bool    `json:"noteDeleted"`
-	CardCount   int     `json:"cardCount"`
-	Cards       []Card  `json:"cards"`
+// parseStates reads status=due,new,done (OR). Empty = all (R1-23.1).
+func parseStates(raw string) (map[string]bool, error) {
+	if strings.TrimSpace(raw) == "" || raw == "all" {
+		return nil, nil
+	}
+	out := map[string]bool{}
+	for _, v := range strings.Split(raw, ",") {
+		switch v = strings.TrimSpace(v); v {
+		case stateDue, stateNew, stateDone:
+			out[v] = true
+		case "learned": // MVP 1 name
+			out[stateDone] = true
+		default:
+			return nil, apierr.Validation("Bộ lọc trạng thái không hợp lệ.")
+		}
+	}
+	return out, nil
 }
 
-// listCards: the topic's cards filtered by status (CARD-2.2), grouped by
-// source note (CARD-2.1), paged by cursor (CARD-2.4). A group can continue on
-// the next page with the same noteId.
+func encodeOffset(n int) string {
+	return base64.RawURLEncoding.EncodeToString([]byte("o:" + strconv.Itoa(n)))
+}
+
+func decodeOffset(s string) (int, error) {
+	if s == "" {
+		return 0, nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(s)
+	if err != nil || !strings.HasPrefix(string(raw), "o:") {
+		return 0, apierr.InvalidCursor
+	}
+	n, err := strconv.Atoi(string(raw[2:]))
+	if err != nil || n < 0 {
+		return 0, apierr.InvalidCursor
+	}
+	return n, nil
+}
+
+// listCards: the topic's cards, flat, in creation order with a stable
+// number, filtered by states (OR), with totalCount and shownCount
+// (R1-23.1..23.5).
 func (s *Service) listCards(c *gin.Context) {
 	topic, ok := s.requireTopic(c, c.Param("id"))
 	if !ok {
 		return
 	}
-	filter := c.DefaultQuery("status", "all")
-	if filter != "all" && filter != "due" && filter != "new" && filter != "learned" {
-		web.Fail(c, apierr.Validation("Bộ lọc trạng thái không hợp lệ."))
-		return
-	}
-	limit, err := parseLimit(c.Query("limit"))
+	states, err := parseStates(c.Query("status"))
 	if err != nil {
 		web.Fail(c, err)
 		return
 	}
-	ctx := c.Request.Context()
-	p := store.ForUser(web.Identity(c))
+	limit := 100
+	if v := c.Query("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > maxListLimit {
+			web.Fail(c, apierr.Validation("Số mục mỗi trang phải từ 1 đến 200."))
+			return
+		}
+		limit = n
+	}
+	offset, err := decodeOffset(c.Query("cursor"))
+	if err != nil {
+		web.Fail(c, err)
+		return
+	}
+	var all []cardItem
+	if err := queryAll(c, s.Store, store.ForUser(web.Identity(c)), cardPrefixForTopic(topic.ID), &all); err != nil {
+		web.Fail(c, err)
+		return
+	}
 	today := clock.Today(s.Clock)
-	match := func(ci cardItem) bool {
-		st, due := status(ci, today)
-		switch filter {
-		case "due":
-			return due
-		case "new":
-			return st == "new"
-		case "learned":
-			return st == "learned"
+	titles := s.titles(c)
+	var shown []Card
+	for i, ci := range all {
+		if states != nil && !states[stateOf(ci, today)] {
+			continue
 		}
-		return true
+		card := s.toCard(ci, titles)
+		card.Number = i + 1
+		shown = append(shown, card)
 	}
-
-	var picked []cardItem
-	cursor := c.Query("cursor")
-	for int32(len(picked)) < limit {
-		page, err := s.Store.Query(ctx, p, cardPrefixForTopic(topic.ID), store.QueryOptions{Limit: limit - int32(len(picked)), Cursor: cursor})
-		if err != nil {
-			web.Fail(c, err)
-			return
-		}
-		var batch []cardItem
-		if err := page.Decode(&batch); err != nil {
-			web.Fail(c, err)
-			return
-		}
-		for _, ci := range batch {
-			if match(ci) {
-				picked = append(picked, ci)
-			}
-		}
-		cursor = page.NextCursor
-		if cursor == "" {
-			break
+	page := []Card{}
+	next := ""
+	if offset < len(shown) {
+		end := min(offset+limit, len(shown))
+		page = shown[offset:end]
+		if end < len(shown) {
+			next = encodeOffset(end)
 		}
 	}
-
-	titles := map[string]*string{}
-	groups := []CardGroup{}
-	for _, ci := range picked {
-		if len(groups) == 0 || groups[len(groups)-1].NoteID != ci.NoteID {
-			if _, seen := titles[ci.NoteID]; !seen {
-				titles[ci.NoteID] = s.noteTitle(c, ci.NoteID)
-			}
-			var all []cardItem
-			page, err := s.Store.Query(ctx, p, cardPrefixForNote(topic.ID, ci.NoteID), store.QueryOptions{Limit: 100})
-			if err != nil {
-				web.Fail(c, err)
-				return
-			}
-			if err := page.Decode(&all); err != nil {
-				web.Fail(c, err)
-				return
-			}
-			count := 0
-			for _, a := range all {
-				if match(a) {
-					count++
-				}
-			}
-			groups = append(groups, CardGroup{
-				NoteID: ci.NoteID, NoteTitle: titles[ci.NoteID], NoteDeleted: titles[ci.NoteID] == nil,
-				CardCount: count, Cards: []Card{},
-			})
-		}
-		g := &groups[len(groups)-1]
-		g.Cards = append(g.Cards, s.toCard(ci, g.NoteTitle))
-	}
-	c.JSON(http.StatusOK, gin.H{"groups": groups, "nextCursor": nullable(cursor)})
+	c.JSON(http.StatusOK, gin.H{
+		"items": page, "totalCount": len(all), "shownCount": len(shown), "nextCursor": nullable(next),
+	})
 }

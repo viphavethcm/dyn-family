@@ -170,11 +170,14 @@ paths:
               schema: { $ref: '#/components/schemas/TopicList' }
               example:
                 items:
-                  - {"id": "3c9a7e52-6d1f-4b8a-9e2c-5f4d3b2a1c0e", "name": "Java", "noteCount": 1, "cardCount": 1, "createdAt": "2026-11-20T21:00:00+07:00", "updatedAt": "2026-11-21T07:45:00+07:00"}
+                  - {"id": "3c9a7e52-6d1f-4b8a-9e2c-5f4d3b2a1c0e", "name": "Java", "color": "xoai", "icon": "code", "noteCount": 1, "cardCount": 1, "reviewCount": 1, "createdAt": "2026-11-20T21:00:00+07:00", "updatedAt": "2026-11-21T07:45:00+07:00"}
                   - id: 9b7f0f4e-2b8c-4f5e-9a51-2f3f6c7d8e90
                     name: Tiếng Anh
+                    color: dao
+                    icon: globe
                     noteCount: 0
                     cardCount: 0
+                    reviewCount: 0
                     createdAt: "2026-11-20T21:05:00+07:00"
                     updatedAt: "2026-11-20T21:05:00+07:00"
         '401': { $ref: '#/components/responses/Unauthorized' }
@@ -426,37 +429,149 @@ paths:
     get:
       tags: [cards]
       operationId: listTopicCards
-      summary: Thẻ của chủ đề, lọc theo trạng thái, nhóm theo ghi chú nguồn
+      summary: Thẻ của chủ đề, phẳng, lọc nhiều trạng thái
       description: |
-        Trạng thái theo mục 3 của đặc tả: `new` chưa ôn lần nào; `due` đã ôn ít nhất một lần và ngày ôn kế
-        tiếp là hôm nay hoặc đã qua; `learned` khoảng cách hiện tại ≥ 7 ngày (CARD-2.2).
-        Nhóm theo ghi chú nguồn (thẻ có ghi chú đã xoá vào nhóm `noteDeleted = true`). Một nhóm có thể
-        kéo sang trang sau: trang sau bắt đầu bằng nhóm cùng `noteId`, app nối vào nhóm đã có (CARD-2.1, CARD-2.4).
-      x-ticket: BE-10
-      x-uac: [CARD-2.1, CARD-2.2, CARD-2.4]
+        Danh sách phẳng theo thứ tự tạo, mỗi thẻ có `number` ổn định. `status` là danh sách `due,new,done`
+        ghép kiểu HOẶC; không có `status` thì trả tất cả (R1-23.1). `totalCount` là mọi thẻ của chủ đề,
+        `shownCount` là số khớp bộ lọc (R1-23.4).
+      x-ticket: BE-23
+      x-uac: [R1-23.1, R1-23.2, R1-23.3, R1-23.4, R1-23.5]
       parameters:
         - name: status
           in: query
           required: false
-          schema: { type: string, enum: [all, due, new, learned], default: all }
-        - $ref: '#/components/parameters/Limit'
+          schema: { type: string, example: "due,done" }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
         - $ref: '#/components/parameters/Cursor'
       responses:
         '200':
-          description: Một trang thẻ đã nhóm
+          description: Một trang thẻ
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/CardGroupPage' }
-              example:
-                groups:
-                  - noteId: 7d2e4f60-1a3b-4c5d-8e9f-0a1b2c3d4e5f
-                    noteTitle: Collections trong Java
-                    noteDeleted: false
-                    cardCount: 1
-                    cards:
-                      - {"id": "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b", "topicId": "3c9a7e52-6d1f-4b8a-9e2c-5f4d3b2a1c0e", "noteId": "7d2e4f60-1a3b-4c5d-8e9f-0a1b2c3d4e5f", "noteTitle": "Collections trong Java", "noteDeleted": false, "front": "HashMap và TreeMap khác nhau thế nào?", "whatToDo": "Nói về thứ tự khoá và độ phức tạp get/put.", "keywords": "thứ tự, O(1), O(log n)", "pitfalls": "TreeMap không nhận khoá null.", "status": "new", "due": false, "step": 0, "intervalDays": null, "nextReviewDate": null, "lastReviewedAt": null, "version": 1, "createdAt": "2026-11-21T07:45:00+07:00", "updatedAt": "2026-11-21T07:45:00+07:00"}
-                nextCursor: null
+              schema: { $ref: '#/components/schemas/CardPage' }
         '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      tags: [cards]
+      operationId: createTopicCard
+      summary: Tạo thẻ trong chủ đề, ghi chú gắn không bắt buộc
+      description: Ghi chú gắn (nếu có) phải cùng chủ đề, khác chủ đề trả 400 (R1-22.2, R1-22.4).
+      x-ticket: BE-22
+      x-uac: [R1-22.2, R1-22.3, R1-22.4]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateCardRequest' }
+      responses:
+        '201':
+          description: Đã tạo
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Card' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/IdempotencyKeyReused' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /v1/notes/{id}/favorite:
+    parameters:
+      - $ref: '#/components/parameters/NoteId'
+    put:
+      tags: [notes]
+      operationId: setNoteFavorite
+      summary: Bật hoặc tắt yêu thích ghi chú
+      description: Không tăng `version` của ghi chú, không gây 409 cho người đang sửa; gọi lặp lại không đổi kết quả (R1-24).
+      x-ticket: BE-24
+      x-uac: [R1-24.1, R1-24.2, R1-24.4]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [favorite]
+              additionalProperties: false
+              properties:
+                favorite: { type: boolean }
+      responses:
+        '200':
+          description: Trạng thái mới
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, favorite]
+                properties:
+                  id: { type: string, format: uuid }
+                  favorite: { type: boolean }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/IdempotencyKeyReused' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /v1/review/overview:
+    get:
+      tags: [reviews]
+      operationId: reviewOverview
+      summary: Đầu màn Phòng riêng trong một lần gọi
+      description: |
+        `totalToReview` = số thẻ của "Ôn tất cả"; mỗi chủ đề có `reviewCount` = thẻ đến hạn + thẻ mới còn trong trần
+        hôm nay (trần 10 thẻ mới/ngày cho cả tài khoản, giờ Việt Nam). Tổng các số chủ đề có thể lớn hơn
+        `totalToReview` vì thẻ mới dùng chung trần. Đọc từ chỉ mục thưa gsi1, không quét toàn bộ thẻ (R1-21).
+      x-ticket: BE-21
+      x-uac: [R1-21.1, R1-21.2, R1-21.3, R1-21.5, R1-21.6]
+      responses:
+        '200':
+          description: Tổng quan
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReviewOverview' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /v1/review/queue:
+    get:
+      tags: [reviews]
+      operationId: reviewQueue
+      summary: Hàng đợi ôn hôm nay
+      description: Thẻ đến hạn (quá hạn lâu nhất trước) rồi thẻ mới (cũ nhất trước) trong trần còn lại. `topicId` chỉ lấy một chủ đề (R1-21.4).
+      x-ticket: BE-21
+      x-uac: [R1-21.3, R1-21.4]
+      parameters:
+        - name: topicId
+          in: query
+          required: false
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Hàng đợi
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Card' }
+                  total: { type: integer, minimum: 0 }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/GatewayForbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -505,7 +620,7 @@ paths:
               example:
                 code: VERSION_CONFLICT
                 message: "Nội dung đã được sửa trên thiết bị khác. Vui lòng xem bản mới nhất."
-                current: {"id": "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b", "topicId": "3c9a7e52-6d1f-4b8a-9e2c-5f4d3b2a1c0e", "noteId": "7d2e4f60-1a3b-4c5d-8e9f-0a1b2c3d4e5f", "noteTitle": "Collections trong Java", "noteDeleted": false, "front": "HashMap và TreeMap khác nhau thế nào?", "whatToDo": "Nói về thứ tự khoá và độ phức tạp get/put.", "keywords": "thứ tự, O(1), O(log n)", "pitfalls": "TreeMap không nhận khoá null.", "status": "new", "due": false, "step": 0, "intervalDays": null, "nextReviewDate": null, "lastReviewedAt": null, "version": 1, "createdAt": "2026-11-21T07:45:00+07:00", "updatedAt": "2026-11-21T07:45:00+07:00"}
+                current: {"id": "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b", "topicId": "3c9a7e52-6d1f-4b8a-9e2c-5f4d3b2a1c0e", "noteId": "7d2e4f60-1a3b-4c5d-8e9f-0a1b2c3d4e5f", "noteTitle": "Collections trong Java", "noteDeleted": false, "front": "HashMap và TreeMap khác nhau thế nào?", "whatToDo": "Nói về thứ tự khoá và độ phức tạp get/put.", "keywords": "thứ tự, O(1), O(log n)", "pitfalls": "TreeMap không nhận khoá null.", "state": "new", "status": "new", "due": false, "step": 0, "intervalDays": null, "nextReviewDate": null, "lastReviewedAt": null, "version": 1, "createdAt": "2026-11-21T07:45:00+07:00", "updatedAt": "2026-11-21T07:45:00+07:00"}
         '422': { $ref: '#/components/responses/IdempotencyKeyReused' }
         '500': { $ref: '#/components/responses/InternalError' }
     delete:
@@ -1302,14 +1417,19 @@ components:
           description: Khoá → giá trị đã có kiểu (string, number, boolean, object)
         version: { type: integer, format: int64 }
 
+    TopicColor: { type: string, enum: [xoai, dao, la, bachha, troi, oaihuong, hong, cat], description: "Xoài, Đào, Lá, Bạc hà, Trời, Oải hương, Hồng, Cát (R1-20.1)" }
+    TopicIcon: { type: string, enum: [coffee, chat, db, nodes, globe, rocket, book, code, leaf] }
     Topic:
       type: object
-      required: [id, name, noteCount, cardCount, createdAt, updatedAt]
+      required: [id, name, color, icon, noteCount, cardCount, reviewCount, createdAt, updatedAt]
       properties:
         id: { type: string, format: uuid }
         name: { type: string, minLength: 1, maxLength: 40 }
+        color: { $ref: '#/components/schemas/TopicColor' }
+        icon: { $ref: '#/components/schemas/TopicIcon' }
         noteCount: { type: integer, minimum: 0 }
         cardCount: { type: integer, minimum: 0 }
+        reviewCount: { type: integer, minimum: 0, description: "Thẻ đến hạn + thẻ mới còn trong trần hôm nay (R1-21.2)" }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
     TopicList:
@@ -1326,6 +1446,8 @@ components:
       properties:
         id: { type: string, format: uuid }
         name: { type: string, minLength: 1, maxLength: 40 }
+        color: { $ref: '#/components/schemas/TopicColor' }
+        icon: { $ref: '#/components/schemas/TopicIcon' }
 
     Block:
       type: object
@@ -1333,7 +1455,7 @@ components:
       additionalProperties: false
       properties:
         id: { type: string, format: uuid }
-        type: { type: string, enum: [paragraph, heading, bullet, numbered, quote, code, todo, trap], description: "trap = khung \"Bẫy\" màu đào (artboard ghi chú)" }
+        type: { type: string, enum: [paragraph, heading, bullet, numbered, quote, code, todo, trap], description: "trap = khung màu đào, hiển thị là \"Note\" (R1; tên trường giữ nguyên)" }
         text: { type: string, maxLength: 1000, description: "Chữ thuần; đoạn trong **…** hiển thị in đậm" }
         level: { type: integer, minimum: 1, maximum: 3, description: "Chỉ dùng cho heading" }
         checked: { type: boolean, description: "Chỉ dùng cho todo" }
@@ -1345,8 +1467,10 @@ components:
         topicId: { type: string, format: uuid }
         title: { type: string }
         preview: { type: string, maxLength: 160, description: "Chữ thuần từ các khối đầu, đủ hai dòng mô tả" }
+        headings: { type: array, maxItems: 2, items: { type: string }, description: "Hai tiêu đề mục đầu (R1-27.3)" }
         date: { type: string, format: date, description: "Ngày tạo theo giờ Việt Nam" }
         cardCount: { type: integer, minimum: 0 }
+        favorite: { type: boolean }
         version: { type: integer, minimum: 1 }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
@@ -1371,6 +1495,7 @@ components:
           maxItems: 200
           items: { $ref: '#/components/schemas/Block' }
         cardCount: { type: integer, minimum: 0 }
+        favorite: { type: boolean }
         version: { type: integer, minimum: 1 }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
@@ -1380,7 +1505,7 @@ components:
       additionalProperties: false
       properties:
         id: { type: string, format: uuid }
-        title: { type: string, minLength: 1, maxLength: 120 }
+        title: { type: string, maxLength: 120, description: "Có thể trống nếu có nội dung (R1-29.1)" }
         blocks:
           type: array
           maxItems: 200
@@ -1391,7 +1516,7 @@ components:
       additionalProperties: false
       properties:
         version: { type: integer, minimum: 1 }
-        title: { type: string, minLength: 1, maxLength: 120 }
+        title: { type: string, maxLength: 120, description: "Có thể trống nếu có nội dung (R1-29.1)" }
         blocks:
           type: array
           maxItems: 200
@@ -1399,17 +1524,19 @@ components:
 
     Card:
       type: object
-      required: [id, topicId, noteId, noteTitle, noteDeleted, front, whatToDo, keywords, pitfalls, status, due, step, intervalDays, nextReviewDate, lastReviewedAt, version, createdAt, updatedAt]
+      required: [id, topicId, noteId, noteTitle, noteDeleted, front, whatToDo, keywords, pitfalls, state, status, due, step, intervalDays, nextReviewDate, lastReviewedAt, version, createdAt, updatedAt]
       properties:
         id: { type: string, format: uuid }
+        number: { type: integer, minimum: 1, description: "Số thứ tự trong chủ đề theo ngày tạo; chỉ có ở danh sách của chủ đề (R1-23.3)" }
         topicId: { type: string, format: uuid }
-        noteId: { type: string, format: uuid }
-        noteTitle: { type: string, nullable: true, description: "Để hiện \"Từ ghi chú: …\"; null khi ghi chú đã xoá" }
-        noteDeleted: { type: boolean, description: "true thì app hiện \"Ghi chú nguồn đã bị xoá\"" }
+        noteId: { type: string, format: uuid, nullable: true, description: "null = thẻ không gắn ghi chú (R1-22.6)" }
+        noteTitle: { type: string, nullable: true, description: "Để hiện \"Từ ghi chú: …\"; null khi không gắn hoặc ghi chú đã xoá" }
+        noteDeleted: { type: boolean, description: "Gắn ghi chú nhưng ghi chú đã xoá: app hiện \"Ghi chú nguồn đã bị xoá\"" }
         front: { type: string, description: "Mặt trước, chỉ câu hỏi" }
         whatToDo: { type: string, description: "Mặt sau, \"Làm gì\"" }
         keywords: { type: string, nullable: true, description: "Mặt sau, \"Từ khóa\"" }
-        pitfalls: { type: string, nullable: true, description: "Mặt sau, \"Bẫy\"" }
+        pitfalls: { type: string, nullable: true, description: "Mặt sau, hiển thị là \"Note\" (R1; tên trường giữ nguyên)" }
+        state: { type: string, enum: [new, due, done, learning], description: "new chưa ôn; due đến hạn; done đã thuộc (khoảng cách ≥ 7 ngày); learning còn lại" }
         status: { type: string, enum: [new, learning, learned], description: "learning = đã ôn, khoảng cách < 7 ngày" }
         due: { type: boolean, description: "Đã ôn ít nhất một lần và nextReviewDate ≤ hôm nay" }
         step: { type: integer, minimum: 0, maximum: 7, description: "0 = chưa ôn; 1..7 ứng với 1, 3, 7, 14, 30, 60, 120 ngày" }
@@ -1436,6 +1563,7 @@ components:
         whatToDo: { type: string, minLength: 1, maxLength: 1000 }
         keywords: { type: string, maxLength: 300, nullable: true }
         pitfalls: { type: string, maxLength: 1000, nullable: true }
+        noteId: { type: string, format: uuid, nullable: true, description: "Ghi chú gắn (cùng chủ đề), không bắt buộc; ở PUT gửi null để gỡ (R1-22.5)" }
     UpdateCardRequest:
       type: object
       required: [version, front, whatToDo]
@@ -1446,25 +1574,40 @@ components:
         whatToDo: { type: string, minLength: 1, maxLength: 1000 }
         keywords: { type: string, maxLength: 300, nullable: true }
         pitfalls: { type: string, maxLength: 1000, nullable: true }
-    CardGroup:
+        noteId: { type: string, format: uuid, nullable: true, description: "Ghi chú gắn (cùng chủ đề), không bắt buộc; ở PUT gửi null để gỡ (R1-22.5)" }
+    CardPage:
       type: object
-      required: [noteId, noteTitle, noteDeleted, cardCount, cards]
+      required: [items, totalCount, shownCount, nextCursor]
       properties:
-        noteId: { type: string, format: uuid }
-        noteTitle: { type: string, nullable: true }
-        noteDeleted: { type: boolean }
-        cardCount: { type: integer, minimum: 0, description: "Tổng số thẻ của ghi chú khớp bộ lọc (không chỉ trang này)" }
-        cards:
+        items:
           type: array
           items: { $ref: '#/components/schemas/Card' }
-    CardGroupPage:
-      type: object
-      required: [groups, nextCursor]
-      properties:
-        groups:
-          type: array
-          items: { $ref: '#/components/schemas/CardGroup' }
+        totalCount: { type: integer, minimum: 0, description: "Mọi thẻ của chủ đề, không phụ thuộc bộ lọc" }
+        shownCount: { type: integer, minimum: 0, description: "Số thẻ khớp bộ lọc" }
         nextCursor: { type: string, nullable: true }
+    ReviewOverview:
+      type: object
+      required: [date, totalToReview, newRoom, streak, topics]
+      properties:
+        date: { type: string, format: date }
+        totalToReview: { type: integer, minimum: 0, description: "Bằng đúng số thẻ của GET /v1/review/queue (R1-21.3)" }
+        newRoom: { type: integer, minimum: 0, maximum: 10, description: "Thẻ mới còn mở được hôm nay" }
+        streak:
+          type: object
+          required: [days, restLeftThisWeek, restUsedYesterday, todayCount]
+          properties:
+            days: { type: integer, minimum: 0 }
+            restLeftThisWeek: { type: integer, minimum: 0, maximum: 2 }
+            restUsedYesterday: { type: boolean, description: "true thì app hiện \"Quay lại sau ngày bận\"" }
+            todayCount: { type: integer, minimum: 0 }
+        topics:
+          type: array
+          items:
+            type: object
+            required: [topicId, reviewCount]
+            properties:
+              topicId: { type: string, format: uuid }
+              reviewCount: { type: integer, minimum: 0 }
 
     CreateReviewRequest:
       type: object
@@ -1678,8 +1821,11 @@ components:
       value:
         id: 3c9a7e52-6d1f-4b8a-9e2c-5f4d3b2a1c0e
         name: Java
+        color: xoai
+        icon: code
         noteCount: 1
         cardCount: 1
+        reviewCount: 1
         createdAt: "2026-11-20T21:00:00+07:00"
         updatedAt: "2026-11-21T07:45:00+07:00"
     noteSummary:
@@ -1717,6 +1863,7 @@ components:
         whatToDo: Nói về thứ tự khoá và độ phức tạp get/put.
         keywords: "thứ tự, O(1), O(log n)"
         pitfalls: TreeMap không nhận khoá null.
+        state: new
         status: new
         due: false
         step: 0

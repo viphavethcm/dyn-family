@@ -59,21 +59,32 @@ AWS quản lý `aws/dynamodb` (miễn phí, Di yêu cầu bỏ khoá tự quản
 
 Chi tiết chốt ở BE-03.
 
-### `family-hub-user-personality` (dùng chung, BE-04/05/06/10)
+### `family-hub-user-personality` (dùng chung, BE-04..10, R1 BE-20..24)
 
 Partition theo người dùng: `pk = USER#<userId>` (`store.ForUser`), kể cả người cùng gia đình cũng không thấy nhau.
 
 | Item | sk | Ghi chú |
 | --- | --- | --- |
-| Chủ đề | `TOPIC#<topicId>` | tên, thời điểm. Số ghi chú/thẻ **đếm khi đọc** (`Count` theo tiền tố), không lưu bộ đếm → luôn đúng (KNOW-1.2) |
-| Chặn trùng tên | `TOPICNAME#<tên chuẩn hoá>` | NFC + trim + chữ thường; ghi cùng giao dịch với chủ đề (KNOW-1.1) |
-| Ghi chú (đầy đủ) | `NOTE#<noteId>` | khối nén gzip (`blocksZ`); > 350 KB sau nén → 413. 200 khối × 1000 ký tự tiếng Việt vừa một item (NOTE-1.4) |
-| Ghi chú (tóm tắt) | `TNOTE#<topicId>#<createdAt UTC>#<noteId>` | tiêu đề, mô tả 160 ký tự, ngày; Query giảm dần = mới nhất trước (KNOW-1.4) |
-| Thẻ | `TCARD#<topicId>#<noteId>#<cardId>` | nội dung + lịch ôn; sắp theo ghi chú → lưới nhóm theo ghi chú một Query (BE-10). Xoá ghi chú giữ thẻ (CARD-1.4) |
-| Con trỏ thẻ | `CARDREF#<cardId>` | topicId, noteId để tìm thẻ theo id |
+| Chủ đề | `TOPIC#<topicId>` | tên, `color` (8 màu), `icon` (9 biểu tượng); chủ đề MVP 1 nhận mặc định khi đọc (R1-20.4). Số ghi chú/thẻ/cần ôn **đếm khi đọc** |
+| Chặn trùng tên | `TOPICNAME#<tên chuẩn hoá>` | NFC + trim + chữ thường, cùng giao dịch với chủ đề (KNOW-1.1) |
+| Ghi chú (đầy đủ) | `NOTE#<noteId>` | khối nén gzip (`blocksZ`), > 350 KB sau nén → 413. Tiêu đề **hoặc** nội dung là đủ (R1-29.1) |
+| Ghi chú (tóm tắt) | `TNOTE#<topicId>#<createdAt UTC>#<noteId>` | tiêu đề, mô tả 160 ký tự, 2 tiêu đề mục đầu, ngày; Query giảm dần = mới nhất trước |
+| Yêu thích | `NOTEFAV#<noteId>` | có item = yêu thích; tách khỏi ghi chú nên không đổi `version`, không gây 409 (R1-24) |
+| Thẻ | `CARD#<topicId>#<createdAt UTC>#<cardId>` | nội dung + lịch ôn + `noteId` tuỳ chọn (đổi/gỡ được). Thứ tự khoá = thứ tự tạo → số thứ tự ổn định (R1-23.3) |
+| Con trỏ thẻ | `CARDREF#<cardId>` | `topicId`, `key` (sk đầy đủ của thẻ) |
+| Thẻ của ghi chú | `NCARD#<noteId>#<cardId>` | marker để đếm "N thẻ" của ghi chú; ghi cùng giao dịch khi tạo/sửa/xoá thẻ |
+| Lần chấm | `REVIEW#<reviewId>` | kết quả + lịch ôn cũ để hoàn tác, TTL 30 ngày |
+| Ngày ôn | `DAY#<YYYY-MM-DD>` | `count`, `good`, `again`, `newCount` (thẻ mới mở lần đầu hôm đó → trần 10 thẻ mới/ngày) |
 
-Ghi nhiều item dùng `store.Transact` (TransactWriteItems) **chỉ trong một partition**, có điều kiện (tồn tại / chưa tồn tại / đúng phiên bản).
-Không dùng GSI. Khối `trap` = khung "Bẫy"; `**…**` trong text = in đậm (đã cập nhật OpenAPI).
+**Chỉ mục thưa `gsi1` (R1 BE-21).** Mỗi thẻ có `gsi1pk = USER#<id>#REV#<topicId>` và
+`gsi1sk = N#<createdAt>#<card>` (chưa ôn) hoặc `D#<nextReviewDate>#<card>` (đã ôn), ghi lại mỗi lần tạo, chấm, hoàn tác.
+"Đến hạn hôm nay" của một chủ đề = khoảng `D#` … `D#<hôm nay>#~` (đếm bằng `Select COUNT`); "thẻ mới kế tiếp" =
+đầu khoảng `N#` giới hạn theo trần còn lại. `GET /review/overview` và `GET /review/queue` dùng chung các hàm này nên tổng
+luôn bằng độ dài hàng đợi (R1-21.3). Số truy vấn = 2 × số chủ đề, không phụ thuộc số thẻ (R1-21.6). Chưa đo trên AWS với
+500 thẻ đến hạn; đo sau khi deploy và ghi vào đây.
+
+Dữ liệu MVP 1 (`TCARD#…`) chuyển bằng `go run ./cmd/admin migrate-r1` (chạy lại an toàn).
+Ghi nhiều item dùng `store.Transact` **chỉ trong một partition**. Khối `trap` và trường `pitfalls` hiển thị là "Note" từ R1.
 
 ### `family-hub-user-family` (dùng chung)
 

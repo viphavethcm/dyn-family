@@ -22,13 +22,12 @@ func TestCARD31_VocabularyCard(t *testing.T) {
 	h.media.MarkUploaded(key)
 	card := h.must(t, h.do(t, di, "POST", "/v1/topics/"+topic+"/vocab", body), 201)
 	if card["kind"] != "vocab" || card["front"] != "resilient" || card["whatToDo"] != "kiên cường" ||
-		card["status"] != "new" || card["photoUrl"] == nil || card["noteTitle"] != "Từ vựng" || card["noteDeleted"] != false {
+		card["state"] != "new" || card["photoUrl"] == nil || card["noteId"] != nil || card["noteDeleted"] != false {
 		t.Fatalf("vocab card: %v", card)
 	}
 	grid := h.must(t, h.do(t, di, "GET", "/v1/topics/"+topic+"/cards", nil), 200)
-	g := grid["groups"].([]any)[0].(map[string]any)
-	if g["noteId"] != "vocab" || g["noteTitle"] != "Từ vựng" {
-		t.Fatalf("group: %v", g)
+	if grid["totalCount"] != float64(1) {
+		t.Fatalf("grid: %v", grid)
 	}
 	// Required fields and isolation (S7).
 	h.must(t, h.do(t, di, "POST", "/v1/topics/"+topic+"/vocab", map[string]any{"id": uuid.NewString(), "word": "x"}), 400)

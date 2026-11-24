@@ -206,6 +206,12 @@ Resources:
                 Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:DeleteItem, dynamodb:Query, dynamodb:ConditionCheckItem]
                 Resource:
                   Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-user-personality
+              # The sparse review index (R1 BE-21): due and new cards per topic.
+              - Sid: ReviewIndex
+                Effect: Allow
+                Action: [dynamodb:Query]
+                Resource:
+                  Fn::Sub: arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/family-hub-user-personality/index/gsi1
               - Sid: ReadProductConfig
                 Effect: Allow
                 Action: [dynamodb:Query]
@@ -383,6 +389,18 @@ Resources:
         DeleteCard:
           Type: HttpApi
           Properties: { ApiId: { Ref: IngressApi }, Method: DELETE, Path: "/v1/cards/{id}" }
+        SetNoteFavorite:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: PUT, Path: "/v1/notes/{id}/favorite" }
+        CreateTopicCard:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: POST, Path: "/v1/topics/{id}/cards" }
+        ReviewOverview:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: GET, Path: /v1/review/overview }
+        ReviewQueue:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: GET, Path: /v1/review/queue }
         NewVocabPhoto:
           Type: HttpApi
           Properties: { ApiId: { Ref: IngressApi }, Method: POST, Path: /v1/vocab/photos }

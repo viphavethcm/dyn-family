@@ -85,11 +85,14 @@ type reviewItem struct {
 
 // dayItem is DAY#<YYYY-MM-DD>: cards graded that Vietnam day.
 type dayItem struct {
-	Date    string `dynamodbav:"date" json:"date"`
-	Count   int    `dynamodbav:"count" json:"count"`
-	Good    int    `dynamodbav:"good" json:"good"`
-	Again   int    `dynamodbav:"again" json:"again"`
-	Version int64  `dynamodbav:"version" json:"-"`
+	Date  string `dynamodbav:"date" json:"date"`
+	Count int    `dynamodbav:"count" json:"count"`
+	Good  int    `dynamodbav:"good" json:"good"`
+	Again int    `dynamodbav:"again" json:"again"`
+	// NewCount: cards opened for the first time that day; the daily cap of
+	// 10 new cards is 10 − NewCount (REV-1.5, R1-21.5).
+	NewCount int   `dynamodbav:"newCount" json:"newCount"`
+	Version  int64 `dynamodbav:"version" json:"-"`
 }
 
 func addDays(day string, n int) string {
@@ -116,7 +119,7 @@ func grade(cur schedule, result, reviewedAt, reviewDay, reviewID string) schedul
 }
 
 // dayOp reads DAY#<day> and returns the transaction op that adds delta.
-func (s *Service) dayOp(c *gin.Context, p store.Partition, day string, result string, delta int) (store.TxOp, error) {
+func (s *Service) dayOp(c *gin.Context, p store.Partition, day string, result string, delta, newDelta int) (store.TxOp, error) {
 	var d dayItem
 	cond := store.Condition{MustNotExist: true}
 	err := s.Store.Get(c.Request.Context(), p, dayPrefix+day, &d)
@@ -134,7 +137,8 @@ func (s *Service) dayOp(c *gin.Context, p store.Partition, day string, result st
 	} else {
 		d.Again += delta
 	}
-	d.Count, d.Good, d.Again = max(d.Count, 0), max(d.Good, 0), max(d.Again, 0)
+	d.NewCount += newDelta
+	d.Count, d.Good, d.Again, d.NewCount = max(d.Count, 0), max(d.Good, 0), max(d.Again, 0), max(d.NewCount, 0)
 	d.Version++
 	return store.TxOp{SK: dayPrefix + day, Put: d, Cond: cond}, nil
 }
@@ -164,7 +168,6 @@ func (s *Service) createReview(c *gin.Context) {
 		web.Fail(c, apierr.Validation("Thời điểm chấm không hợp lệ."))
 		return
 	}
-	c.Params = append(c.Params, gin.Param{Key: "id", Value: req.CardID})
 	ctx := c.Request.Context()
 	p := store.ForUser(web.Identity(c))
 	reviewedAt := at.In(clock.Location).Format(time.RFC3339)
@@ -174,19 +177,24 @@ func (s *Service) createReview(c *gin.Context) {
 	for attempt := 0; ; attempt++ {
 		var done reviewItem
 		if s.Store.Get(ctx, p, reviewPrefix+req.ID, &done) == nil {
-			if card, ok := s.loadCard(c); ok {
-				c.JSON(http.StatusOK, s.toCard(card, s.noteTitle(c, card.NoteID)))
+			if card, ok := s.loadCard(c, req.CardID); ok {
+				c.JSON(http.StatusOK, s.toCard(card, s.titles(c)))
 			}
 			return
 		}
-		cur, ok := s.loadCard(c)
+		cur, ok := s.loadCard(c, req.CardID)
 		if !ok {
 			return
 		}
 		next := cur
 		grade(scheduleOf(cur), req.Result, reviewedAt, day, req.ID).applyTo(&next)
 		next.UpdatedAt = s.now()
-		dayOp, err := s.dayOp(c, p, day, req.Result, 1)
+		next.reindex(p)
+		opened := 0
+		if cur.FirstReviewedAt == nil {
+			opened = 1
+		}
+		dayOp, err := s.dayOp(c, p, day, req.Result, 1, opened)
 		if err != nil {
 			web.Fail(c, err)
 			return
@@ -208,7 +216,7 @@ func (s *Service) createReview(c *gin.Context) {
 			web.Fail(c, err)
 			return
 		}
-		c.JSON(http.StatusCreated, s.toCard(next, s.noteTitle(c, next.NoteID)))
+		c.JSON(http.StatusCreated, s.toCard(next, s.titles(c)))
 		return
 	}
 }
@@ -225,8 +233,7 @@ func (s *Service) undoReview(c *gin.Context) {
 		web.Fail(c, notFound(err))
 		return
 	}
-	c.Params = gin.Params{{Key: "id", Value: r.CardID}}
-	cur, ok := s.loadCard(c)
+	cur, ok := s.loadCard(c, r.CardID)
 	if !ok {
 		return
 	}
@@ -237,7 +244,12 @@ func (s *Service) undoReview(c *gin.Context) {
 	next := cur
 	r.Prev.applyTo(&next)
 	next.UpdatedAt = s.now()
-	dayOp, err := s.dayOp(c, p, r.Date, r.Result, -1)
+	next.reindex(p)
+	unopened := 0
+	if r.Prev.FirstReviewedAt == nil {
+		unopened = -1
+	}
+	dayOp, err := s.dayOp(c, p, r.Date, r.Result, -1, unopened)
 	if err != nil {
 		web.Fail(c, err)
 		return
@@ -255,7 +267,7 @@ func (s *Service) undoReview(c *gin.Context) {
 		web.Fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, s.toCard(next, s.noteTitle(c, next.NoteID)))
+	c.JSON(http.StatusOK, s.toCard(next, s.titles(c)))
 }
 
 // reviewHistory lists cards graded per day for the last `days` days

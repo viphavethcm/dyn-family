@@ -24,6 +24,8 @@ import (
 const (
 	notePrefix        = "NOTE#"
 	topicNotePrefix   = "TNOTE#"
+	favoritePrefix    = "NOTEFAV#"
+	maxHeadings       = 2
 	maxBlocks         = 200
 	maxBlockText      = 1000
 	maxNoteTitle      = 120
@@ -32,7 +34,8 @@ const (
 	sortKeyLayout     = "20060102T150405.000000Z"
 )
 
-// Block types. "trap" is the peach "Bẫy" callout of the note artboard.
+// Block types. "trap" is the peach callout, shown as "Note" since R1 (the
+// stored name stays "trap", R1-22.8).
 var blockTypes = map[string]bool{
 	"paragraph": true, "heading": true, "bullet": true, "numbered": true,
 	"quote": true, "code": true, "todo": true, "trap": true,
@@ -64,15 +67,18 @@ type noteItem struct {
 // NoteSummary is TNOTE#<topic>#<sortKey>#<id>: what the topic's note list
 // shows, newest first, without loading the blocks (KNOW-1.4).
 type NoteSummary struct {
-	ID        string `dynamodbav:"id" json:"id"`
-	TopicID   string `dynamodbav:"topicId" json:"topicId"`
-	Title     string `dynamodbav:"title" json:"title"`
-	Preview   string `dynamodbav:"preview" json:"preview"`
-	Date      string `dynamodbav:"date" json:"date"`
-	CardCount int    `dynamodbav:"-" json:"cardCount"`
-	Version   int64  `dynamodbav:"version" json:"version"`
-	CreatedAt string `dynamodbav:"createdAt" json:"createdAt"`
-	UpdatedAt string `dynamodbav:"updatedAt" json:"updatedAt"`
+	ID      string `dynamodbav:"id" json:"id"`
+	TopicID string `dynamodbav:"topicId" json:"topicId"`
+	Title   string `dynamodbav:"title" json:"title"`
+	Preview string `dynamodbav:"preview" json:"preview"`
+	// Headings: the first two section titles, for the note tile (R1-27.3).
+	Headings  []string `dynamodbav:"headings" json:"headings"`
+	Date      string   `dynamodbav:"date" json:"date"`
+	CardCount int      `dynamodbav:"-" json:"cardCount"`
+	Favorite  bool     `dynamodbav:"-" json:"favorite"`
+	Version   int64    `dynamodbav:"version" json:"version"`
+	CreatedAt string   `dynamodbav:"createdAt" json:"createdAt"`
+	UpdatedAt string   `dynamodbav:"updatedAt" json:"updatedAt"`
 }
 
 // Note is the full note returned by the API.
@@ -83,6 +89,7 @@ type Note struct {
 	Date      string  `json:"date"`
 	Blocks    []Block `json:"blocks"`
 	CardCount int     `json:"cardCount"`
+	Favorite  bool    `json:"favorite"`
 	Version   int64   `json:"version"`
 	CreatedAt string  `json:"createdAt"`
 	UpdatedAt string  `json:"updatedAt"`
@@ -99,11 +106,23 @@ type noteInput struct {
 	Blocks []Block `json:"blocks"`
 }
 
+// hasText: some block carries text.
+func hasText(blocks []Block) bool {
+	for _, b := range blocks {
+		if strings.TrimSpace(b.Text) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// validate: a title or some content is enough; cards are never required
+// (R1-22.1, R1-29.1).
 func (in *noteInput) validate() error {
 	in.Title = strings.TrimSpace(in.Title)
 	switch {
-	case in.Title == "":
-		return apierr.Validation("Tiêu đề ghi chú không được để trống.")
+	case in.Title == "" && !hasText(in.Blocks):
+		return apierr.Validation("Ghi chú cần có tiêu đề hoặc nội dung.")
 	case utf8.RuneCountInString(in.Title) > maxNoteTitle:
 		return apierr.Validation("Tiêu đề ghi chú tối đa 120 ký tự.")
 	case len(in.Blocks) > maxBlocks:
@@ -181,9 +200,22 @@ func preview(blocks []Block) string {
 	return string(r)
 }
 
+func headings(blocks []Block) []string {
+	out := []string{}
+	for _, b := range blocks {
+		if t := strings.TrimSpace(strings.ReplaceAll(b.Text, "**", "")); b.Type == "heading" && t != "" {
+			out = append(out, t)
+			if len(out) == maxHeadings {
+				break
+			}
+		}
+	}
+	return out
+}
+
 func summaryOf(n noteItem, blocks []Block) NoteSummary {
 	return NoteSummary{
-		ID: n.ID, TopicID: n.TopicID, Title: n.Title, Preview: preview(blocks), Date: n.Date,
+		ID: n.ID, TopicID: n.TopicID, Title: n.Title, Preview: preview(blocks), Headings: headings(blocks), Date: n.Date,
 		Version: n.Version, CreatedAt: n.CreatedAt, UpdatedAt: n.UpdatedAt,
 	}
 }
@@ -263,7 +295,7 @@ func (s *Service) loadNote(c *gin.Context, id string) (noteItem, []Block, int, b
 		web.Fail(c, err)
 		return noteItem{}, nil, 0, false
 	}
-	cards, err := s.Store.Count(ctx, p, cardPrefixForNote(n.TopicID, n.ID))
+	cards, err := s.Store.Count(ctx, p, noteCardPrefixFor(n.ID))
 	if err != nil {
 		web.Fail(c, err)
 		return noteItem{}, nil, 0, false
@@ -276,7 +308,53 @@ func (s *Service) getNote(c *gin.Context) {
 	if !ok {
 		return
 	}
-	c.JSON(http.StatusOK, s.fullNote(n, blocks, cards))
+	out := s.fullNote(n, blocks, cards)
+	out.Favorite = s.isFavorite(c, n.ID)
+	c.JSON(http.StatusOK, out)
+}
+
+func (s *Service) isFavorite(c *gin.Context, noteID string) bool {
+	var v struct{}
+	return s.Store.Get(c.Request.Context(), store.ForUser(web.Identity(c)), favoritePrefix+noteID, &v) == nil
+}
+
+// setFavorite: PUT /notes/{id}/favorite {favorite}. Stored as its own item,
+// so it never touches the note's version and never causes a 409 for someone
+// editing the note (R1-24.1, R1-24.2). Repeating it changes nothing.
+func (s *Service) setFavorite(c *gin.Context) {
+	var req struct {
+		Favorite *bool `json:"favorite"`
+	}
+	if err := web.DecodeJSON(c, &req); err != nil {
+		web.Fail(c, err)
+		return
+	}
+	if req.Favorite == nil {
+		web.Fail(c, apierr.Validation("Thiếu trường favorite."))
+		return
+	}
+	ctx := c.Request.Context()
+	p := store.ForUser(web.Identity(c))
+	id := c.Param("id")
+	var n noteItem
+	if err := s.Store.Get(ctx, p, noteKey(id), &n); err != nil {
+		web.Fail(c, notFound(err))
+		return
+	}
+	var err error
+	if *req.Favorite {
+		err = s.Store.Put(ctx, p, favoritePrefix+id, map[string]string{"noteId": id}, store.Condition{})
+	} else {
+		err = s.Store.Delete(ctx, p, favoritePrefix+id, store.Condition{})
+		if errors.Is(err, store.ErrNotFound) {
+			err = nil
+		}
+	}
+	if err != nil {
+		web.Fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"id": id, "favorite": *req.Favorite})
 }
 
 // updateNote replaces title and blocks; a stale version gets 409 with the
@@ -341,6 +419,7 @@ func (s *Service) deleteNote(c *gin.Context) {
 	err := s.Store.Transact(ctx, p, []store.TxOp{
 		{SK: noteKey(n.ID), Delete: true, Cond: store.Condition{MustExist: true}},
 		{SK: noteSummaryKey(n), Delete: true},
+		{SK: favoritePrefix + n.ID, Delete: true},
 	})
 	if err != nil {
 		web.Fail(c, notFound(err))
@@ -372,12 +451,16 @@ func (s *Service) listNotes(c *gin.Context) {
 		return
 	}
 	for i := range items {
-		n, err := s.Store.Count(ctx, p, cardPrefixForNote(topic.ID, items[i].ID))
+		n, err := s.Store.Count(ctx, p, noteCardPrefixFor(items[i].ID))
 		if err != nil {
 			web.Fail(c, err)
 			return
 		}
 		items[i].CardCount = n
+		items[i].Favorite = s.isFavorite(c, items[i].ID)
+		if items[i].Headings == nil {
+			items[i].Headings = []string{}
+		}
 	}
 	if items == nil {
 		items = []NoteSummary{}
