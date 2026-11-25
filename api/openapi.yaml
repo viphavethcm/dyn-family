@@ -230,6 +230,78 @@ paths:
         '422': { $ref: '#/components/responses/IdempotencyKeyReused' }
         '500': { $ref: '#/components/responses/InternalError' }
 
+  /v1/topics/{id}:
+    parameters:
+      - $ref: '#/components/parameters/TopicId'
+    put:
+      tags: [topics]
+      operationId: updateTopic
+      summary: Đổi tên, màu hoặc biểu tượng chủ đề
+      description: Trường bỏ trống giữ nguyên. Tên mới theo cùng quy tắc như khi tạo, không trùng (KNOW-1.1).
+      x-ticket: UI-2511
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, maxLength: 40 }
+                color: { $ref: '#/components/schemas/TopicColor' }
+                icon: { $ref: '#/components/schemas/TopicIcon' }
+            example: { name: Java - Spring Boot }
+      responses:
+        '200':
+          description: Đã lưu
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Topic' }
+              examples:
+                topic: { $ref: '#/components/examples/topic' }
+        '400':
+          description: Tên trống, quá dài, màu hoặc biểu tượng không hợp lệ
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { code: VALIDATION_FAILED, message: "Tên chủ đề không được để trống." }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '404':
+          description: Chủ đề không tồn tại
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { code: TOPIC_NOT_FOUND, message: "Chủ đề không còn tồn tại. Vui lòng chọn chủ đề khác." }
+        '409':
+          description: Tên trùng
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { code: TOPIC_NAME_TAKEN, message: "Bạn đã có chủ đề với tên này." }
+        '422': { $ref: '#/components/responses/IdempotencyKeyReused' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      tags: [topics]
+      operationId: deleteTopic
+      summary: Xoá chủ đề cùng ghi chú và flashcard bên trong
+      description: App chờ hết thời gian "Hoàn tác" rồi mới gọi. Lịch sử ôn đã có được giữ lại.
+      x-ticket: UI-2511
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyOptional'
+      responses:
+        '204': { description: "Đã xoá" }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '404':
+          description: Chủ đề không tồn tại
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { code: TOPIC_NOT_FOUND, message: "Chủ đề không còn tồn tại. Vui lòng chọn chủ đề khác." }
+        '500': { $ref: '#/components/responses/InternalError' }
+
   /v1/topics/{id}/notes:
     parameters:
       - $ref: '#/components/parameters/TopicId'

@@ -362,6 +362,12 @@ Resources:
         CreateTopic:
           Type: HttpApi
           Properties: { ApiId: { Ref: IngressApi }, Method: POST, Path: /v1/topics }
+        UpdateTopic:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: PUT, Path: "/v1/topics/{id}" }
+        DeleteTopic:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: DELETE, Path: "/v1/topics/{id}" }
         ListTopicNotes:
           Type: HttpApi
           Properties: { ApiId: { Ref: IngressApi }, Method: GET, Path: "/v1/topics/{id}/notes" }

@@ -43,6 +43,8 @@ func (s *Service) Register(r *gin.Engine) {
 
 	v1.GET("/topics", s.listTopics) // BE-04, R1 BE-20
 	v1.POST("/topics", s.writes, s.createTopic)
+	v1.PUT("/topics/:id", s.writes, s.updateTopic)     // UI 25/11: rename, colour, icon
+	v1.DELETE("/topics/:id", s.deletes, s.deleteTopic) // UI 25/11: with notes and cards
 
 	v1.GET("/topics/:id/notes", s.listNotes) // BE-05, R1 BE-22/24
 	v1.POST("/topics/:id/notes", s.writes, s.createNote)

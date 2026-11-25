@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"golang.org/x/text/unicode/norm"
@@ -215,4 +216,154 @@ func queryAll(c *gin.Context, st store.Store, p store.Partition, prefix string, 
 		merged.Items = append(merged.Items, pg.Items...)
 	}
 	return merged.Decode(out)
+}
+
+// updateTopic renames a topic or changes its colour and icon ("Đổi tên",
+// "Đổi màu & biểu tượng", UI 25/11). Empty fields keep their value; a new
+// name must stay unique (KNOW-1.1).
+func (s *Service) updateTopic(c *gin.Context) {
+	var req struct {
+		Name  *string `json:"name"`
+		Color *string `json:"color"`
+		Icon  *string `json:"icon"`
+	}
+	if err := web.DecodeJSON(c, &req); err != nil {
+		web.Fail(c, err)
+		return
+	}
+	t, ok := s.requireTopic(c, c.Param("id"))
+	if !ok {
+		return
+	}
+	oldName := t.Name
+	if req.Name != nil {
+		name := norm.NFC.String(strings.TrimSpace(*req.Name))
+		switch {
+		case name == "":
+			web.Fail(c, apierr.Validation("Tên chủ đề không được để trống."))
+			return
+		case utf8.RuneCountInString(name) > maxTopicName:
+			web.Fail(c, apierr.Validation("Tên chủ đề tối đa 40 ký tự."))
+			return
+		}
+		t.Name = name
+	}
+	if (req.Color != nil && !oneOf(*req.Color, topicColors)) || (req.Icon != nil && !oneOf(*req.Icon, topicIcons)) {
+		web.Fail(c, apierr.Validation("Màu hoặc biểu tượng không hợp lệ."))
+		return
+	}
+	if req.Color != nil {
+		t.Color = *req.Color
+	}
+	if req.Icon != nil {
+		t.Icon = *req.Icon
+	}
+	t.UpdatedAt = s.now()
+	ops := []store.TxOp{{SK: topicKey(t.ID), Put: t, Cond: store.Condition{MustExist: true}}}
+	if nameKey(oldName) != nameKey(t.Name) {
+		ops = append(ops,
+			store.TxOp{SK: topicNamePrefix + nameKey(oldName), Delete: true},
+			store.TxOp{SK: topicNamePrefix + nameKey(t.Name), Put: topicName{TopicID: t.ID}, Cond: store.Condition{MustNotExist: true}},
+		)
+	} else if oldName != t.Name {
+		// Same name in another case: the name item stays.
+		ops = append(ops, store.TxOp{SK: topicNamePrefix + nameKey(t.Name), Put: topicName{TopicID: t.ID}})
+	}
+	err := s.Store.Transact(c.Request.Context(), store.ForUser(web.Identity(c)), ops)
+	if errors.Is(err, store.ErrConditionFailed) {
+		web.Fail(c, apierr.TopicNameTaken)
+		return
+	}
+	if err != nil {
+		web.Fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, t)
+}
+
+// deleteTopic removes a topic with its notes and flashcards (UI 25/11; the
+// app waits out its "Hoàn tác" toast before calling). The topic and its name
+// go first, in one transaction, so it is gone at once; its notes and cards
+// follow in batches. Reviews already made stay in the history.
+func (s *Service) deleteTopic(c *gin.Context) {
+	t, ok := s.requireTopic(c, c.Param("id"))
+	if !ok {
+		return
+	}
+	ctx := c.Request.Context()
+	p := store.ForUser(web.Identity(c))
+	if err := s.Store.Transact(ctx, p, []store.TxOp{
+		{SK: topicKey(t.ID), Delete: true, Cond: store.Condition{MustExist: true}},
+		{SK: topicNamePrefix + nameKey(t.Name), Delete: true},
+	}); err != nil {
+		web.Fail(c, notFound(err))
+		return
+	}
+	var keys []string
+	var notes []NoteSummary
+	if err := queryAll(c, s.Store, p, notePrefixForTopic(t.ID), &notes); err != nil {
+		web.Fail(c, err)
+		return
+	}
+	for _, n := range notes {
+		keys = append(keys, noteKey(n.ID), favoritePrefix+n.ID)
+		var marks []noteCardMarker
+		if err := queryAll(c, s.Store, p, noteCardPrefixFor(n.ID), &marks); err != nil {
+			web.Fail(c, err)
+			return
+		}
+		for _, m := range marks {
+			keys = append(keys, noteCardKey(n.ID, m.CardID))
+		}
+	}
+	// Summaries and cards: delete by their own keys.
+	for _, prefix := range []string{notePrefixForTopic(t.ID), cardPrefixForTopic(t.ID)} {
+		sks, err := s.sortKeys(c, p, prefix)
+		if err != nil {
+			web.Fail(c, err)
+			return
+		}
+		keys = append(keys, sks...)
+	}
+	var cards []cardItem
+	if err := queryAll(c, s.Store, p, cardPrefixForTopic(t.ID), &cards); err != nil {
+		web.Fail(c, err)
+		return
+	}
+	for _, card := range cards {
+		keys = append(keys, cardRefPrefix+card.ID)
+	}
+	const batch = 50
+	for i := 0; i < len(keys); i += batch {
+		ops := []store.TxOp{}
+		for _, k := range keys[i:min(i+batch, len(keys))] {
+			ops = append(ops, store.TxOp{SK: k, Delete: true})
+		}
+		if err := s.Store.Transact(ctx, p, ops); err != nil {
+			web.Fail(c, err)
+			return
+		}
+	}
+	c.Status(http.StatusNoContent)
+}
+
+// sortKeys lists the sort keys under a prefix of the caller's partition.
+func (s *Service) sortKeys(c *gin.Context, p store.Partition, prefix string) ([]string, error) {
+	var out []string
+	cursor := ""
+	for {
+		page, err := s.Store.Query(c.Request.Context(), p, prefix, store.QueryOptions{Limit: 200, Cursor: cursor})
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range page.Items {
+			if v, ok := item[store.AttrSK].(*types.AttributeValueMemberS); ok {
+				out = append(out, v.Value)
+			}
+		}
+		if page.NextCursor == "" {
+			return out, nil
+		}
+		cursor = page.NextCursor
+	}
 }
