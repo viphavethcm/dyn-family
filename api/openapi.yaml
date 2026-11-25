@@ -334,7 +334,7 @@ paths:
       tags: [notes]
       operationId: createNote
       summary: Tạo ghi chú trong chủ đề
-      description: Chủ đề phải tồn tại (KNOW-1.5). Nội dung dạng khối, tối đa 200 khối (NOTE-1.4).
+      description: Chủ đề phải tồn tại (KNOW-1.5). Nội dung dạng khối, tối đa 2000 khối (NOTE-1.4).
       x-ticket: BE-05
       x-uac: [KNOW-1.5, NOTE-1.2, NOTE-1.4]
       parameters:
@@ -1529,7 +1529,7 @@ components:
       properties:
         id: { type: string, format: uuid }
         type: { type: string, enum: [paragraph, heading, bullet, numbered, quote, code, todo, trap, keypoints], description: "trap = khung màu đào, hiển thị là \"Note\" (R1; tên trường giữ nguyên); keypoints = dòng Keypoints của trình soạn kiểu Notion" }
-        text: { type: string, maxLength: 1000, description: "Chữ thuần; đoạn trong **…** hiển thị in đậm" }
+        text: { type: string, maxLength: 10000, description: "Chữ thuần; **đậm**, *nghiêng*, `code`" }
         level: { type: integer, minimum: 1, maximum: 3, description: "Chỉ dùng cho heading" }
         checked: { type: boolean, description: "Chỉ dùng cho todo" }
     NoteSummary:
@@ -1565,7 +1565,7 @@ components:
         date: { type: string, format: date }
         blocks:
           type: array
-          maxItems: 200
+          maxItems: 2000
           items: { $ref: '#/components/schemas/Block' }
         cardCount: { type: integer, minimum: 0 }
         favorite: { type: boolean }
@@ -1581,7 +1581,7 @@ components:
         title: { type: string, maxLength: 120, description: "Có thể trống nếu có nội dung (R1-29.1)" }
         blocks:
           type: array
-          maxItems: 200
+          maxItems: 2000
           items: { $ref: '#/components/schemas/Block' }
     UpdateNoteRequest:
       type: object
@@ -1592,7 +1592,7 @@ components:
         title: { type: string, maxLength: 120, description: "Có thể trống nếu có nội dung (R1-29.1)" }
         blocks:
           type: array
-          maxItems: 200
+          maxItems: 2000
           items: { $ref: '#/components/schemas/Block' }
 
     Card:

@@ -26,8 +26,8 @@ const (
 	topicNotePrefix   = "TNOTE#"
 	favoritePrefix    = "NOTEFAV#"
 	maxHeadings       = 2
-	maxBlocks         = 200
-	maxBlockText      = 1000
+	maxBlocks         = 2000  // long notes pasted from GoodNotes (UI 25/11)
+	maxBlockText      = 10000 // a code block can be long
 	maxNoteTitle      = 120
 	previewLength     = 160
 	maxCompressedSize = 350 * 1024 // stays under the 400 KB DynamoDB item limit
@@ -128,7 +128,7 @@ func (in *noteInput) validate() error {
 	case utf8.RuneCountInString(in.Title) > maxNoteTitle:
 		return apierr.Validation("Tiêu đề ghi chú tối đa 120 ký tự.")
 	case len(in.Blocks) > maxBlocks:
-		return apierr.Validation("Ghi chú tối đa 200 khối.")
+		return apierr.Validation("Ghi chú tối đa 2000 khối.")
 	}
 	if in.Blocks == nil {
 		in.Blocks = []Block{}
@@ -138,7 +138,7 @@ func (in *noteInput) validate() error {
 			return apierr.Validation("Nội dung ghi chú không hợp lệ.")
 		}
 		if utf8.RuneCountInString(b.Text) > maxBlockText {
-			return apierr.Validation("Mỗi khối tối đa 1000 ký tự.")
+			return apierr.Validation("Mỗi khối tối đa 10000 ký tự.")
 		}
 		if (b.Level != 0 && (b.Type != "heading" || b.Level < 1 || b.Level > 3)) || (b.Checked != nil && b.Type != "todo") {
 			return apierr.Validation("Nội dung ghi chú không hợp lệ.")

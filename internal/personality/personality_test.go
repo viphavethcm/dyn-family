@@ -208,10 +208,13 @@ func TestNOTE14_TwoHundredLongBlocksRoundTrip(t *testing.T) {
 	if len(back) != 200 || back[199].(map[string]any)["text"] != blocks[199]["text"] {
 		t.Fatal("content changed")
 	}
-	tooMany := append(blocks, block("paragraph", "x"))
+	tooMany := blocks
+	for len(tooMany) <= maxBlocks {
+		tooMany = append(tooMany, block("paragraph", "x"))
+	}
 	r := h.do(t, di, "POST", "/v1/topics/"+java+"/notes", map[string]any{"id": uuid.NewString(), "title": "x", "blocks": tooMany})
 	if r.Status != 400 {
-		t.Fatalf("201 blocks: %d", r.Status)
+		t.Fatalf("%d blocks: %d", len(tooMany), r.Status)
 	}
 }
 
