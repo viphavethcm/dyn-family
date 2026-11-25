@@ -16,7 +16,8 @@ import (
 )
 
 // Vocabulary cards (BE-18, CARD-3.1/3.2). A vocabulary card belongs to a
-// topic and to no note; reviews treat it like any card.
+// topic and, when made from a note ("Flashcard mới" > Từ vựng), to that
+// note too; reviews treat it like any card.
 // Front = the word, WhatToDo = the meaning.
 const (
 	kindNote  = "note"
@@ -61,12 +62,14 @@ type vocabInput struct {
 	Example            *string `json:"example"`
 	ExampleTranslation *string `json:"exampleTranslation"`
 	PhotoKey           *string `json:"photoKey"`
+	// NoteID links the word to a note of the same topic (optional).
+	NoteID *string `json:"noteId"`
 }
 
 func (in *vocabInput) validate() error {
 	in.Word, in.Meaning = strings.TrimSpace(in.Word), strings.TrimSpace(in.Meaning)
 	in.Phonetic, in.Example, in.ExampleTranslation = optional(in.Phonetic), optional(in.Example), optional(in.ExampleTranslation)
-	in.PhotoKey = optional(in.PhotoKey)
+	in.PhotoKey, in.NoteID = optional(in.PhotoKey), optional(in.NoteID)
 	switch {
 	case uuid.Validate(in.ID) != nil:
 		return apierr.Validation("Mã thẻ không hợp lệ.")
@@ -105,6 +108,10 @@ func (s *Service) createVocab(c *gin.Context) {
 	if !ok {
 		return
 	}
+	noteID, ok := s.noteForCard(c, req.NoteID, topic.ID)
+	if !ok {
+		return
+	}
 	ctx := c.Request.Context()
 	if req.PhotoKey != nil {
 		if exists, err := s.Media.Exists(ctx, *req.PhotoKey); err != nil || !exists {
@@ -114,7 +121,7 @@ func (s *Service) createVocab(c *gin.Context) {
 	}
 	now := s.Clock.Now()
 	card := cardItem{
-		ID: req.ID, TopicID: topic.ID, SortKey: newSortKey(now), Front: req.Word, WhatToDo: req.Meaning,
+		ID: req.ID, TopicID: topic.ID, NoteID: noteID, SortKey: newSortKey(now), Front: req.Word, WhatToDo: req.Meaning,
 		Kind: kindVocab, Phonetic: req.Phonetic, Example: req.Example, ExampleTranslation: req.ExampleTranslation,
 		PhotoKey: req.PhotoKey, Version: 1, CreatedAt: now.Format(time.RFC3339), UpdatedAt: now.Format(time.RFC3339),
 	}

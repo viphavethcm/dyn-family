@@ -1055,6 +1055,7 @@ paths:
                 example: { type: string, maxLength: 500, nullable: true }
                 exampleTranslation: { type: string, maxLength: 500, nullable: true }
                 photoKey: { type: string, nullable: true, description: "Từ POST /v1/vocab/photos, đã tải lên" }
+                noteId: { type: string, format: uuid, nullable: true, description: "Ghi chú cùng chủ đề mà từ này được tạo từ đó (không bắt buộc)" }
       responses:
         '201':
           description: Đã tạo
@@ -1455,7 +1456,7 @@ components:
       additionalProperties: false
       properties:
         id: { type: string, format: uuid }
-        type: { type: string, enum: [paragraph, heading, bullet, numbered, quote, code, todo, trap], description: "trap = khung màu đào, hiển thị là \"Note\" (R1; tên trường giữ nguyên)" }
+        type: { type: string, enum: [paragraph, heading, bullet, numbered, quote, code, todo, trap, keypoints], description: "trap = khung màu đào, hiển thị là \"Note\" (R1; tên trường giữ nguyên); keypoints = dòng Keypoints của trình soạn kiểu Notion" }
         text: { type: string, maxLength: 1000, description: "Chữ thuần; đoạn trong **…** hiển thị in đậm" }
         level: { type: integer, minimum: 1, maximum: 3, description: "Chỉ dùng cho heading" }
         checked: { type: boolean, description: "Chỉ dùng cho todo" }

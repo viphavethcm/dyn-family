@@ -39,6 +39,8 @@ const (
 var blockTypes = map[string]bool{
 	"paragraph": true, "heading": true, "bullet": true, "numbered": true,
 	"quote": true, "code": true, "todo": true, "trap": true,
+	// "Keypoints" line of the Notion-style editor (UI 25/11).
+	"keypoints": true,
 }
 
 // Block is one content block. Text may carry **bold** spans (artboard).
