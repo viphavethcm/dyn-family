@@ -469,6 +469,9 @@ func (s *Service) updateCard(c *gin.Context) {
 		web.Fail(c, err)
 		return
 	}
+	if cur.PhotoKey != nil && (next.PhotoKey == nil || *next.PhotoKey != *cur.PhotoKey) {
+		s.dropPhotos(c, cur.PhotoKey)
+	}
 	c.JSON(http.StatusOK, s.toCard(next, titles))
 }
 
@@ -488,6 +491,7 @@ func (s *Service) deleteCard(c *gin.Context) {
 		web.Fail(c, notFound(err))
 		return
 	}
+	s.dropPhotos(c, card.PhotoKey)
 	c.Status(http.StatusNoContent)
 }
 

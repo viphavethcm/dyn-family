@@ -217,10 +217,11 @@ Resources:
                 Action: [dynamodb:Query]
                 Resource:
                   Fn::GetAtt: [ProductConfigTable, Arn]
-              # Signs presigned upload/read URLs for vocabulary pictures (BE-18).
+              # Signs presigned upload/read URLs for vocabulary pictures (BE-18)
+              # and deletes a picture whose card is deleted or edited away.
               - Sid: VocabPhotos
                 Effect: Allow
-                Action: [s3:PutObject, s3:GetObject]
+                Action: [s3:PutObject, s3:GetObject, s3:DeleteObject]
                 Resource:
                   Fn::Sub: arn:${AWS::Partition}:s3:::family-hub-media/vocab/*
 

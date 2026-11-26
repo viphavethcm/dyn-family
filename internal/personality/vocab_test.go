@@ -1,6 +1,7 @@
 package personality
 
 import (
+	"context"
 	"testing"
 
 	"github.com/google/uuid"
@@ -44,6 +45,20 @@ func TestCARD31_VocabularyCard(t *testing.T) {
 	edit["photoKey"] = nil
 	if got := h.must(t, h.do(t, di, "PUT", "/v1/cards/"+id, edit), 200); got["photoUrl"] != nil {
 		t.Fatalf("picture not removed: %v", got)
+	}
+	if ok, _ := h.media.Exists(context.Background(), key); ok {
+		t.Fatal("removed picture still in the bucket")
+	}
+	// Deleting a word card deletes its picture too.
+	slot2 := h.must(t, h.do(t, di, "POST", "/v1/vocab/photos", nil), 201)
+	key2 := slot2["photoKey"].(string)
+	h.media.MarkUploaded(key2)
+	word := h.must(t, h.do(t, di, "POST", "/v1/topics/"+topic+"/vocab", map[string]any{
+		"id": uuid.NewString(), "word": "brave", "meaning": "dũng cảm", "photoKey": key2,
+	}), 201)
+	h.must(t, h.do(t, di, "DELETE", "/v1/cards/"+word["id"].(string), nil), 204)
+	if ok, _ := h.media.Exists(context.Background(), key2); ok {
+		t.Fatal("deleted card's picture still in the bucket")
 	}
 	// Required fields and isolation (S7).
 	h.must(t, h.do(t, di, "POST", "/v1/topics/"+topic+"/vocab", map[string]any{"id": uuid.NewString(), "word": "x"}), 400)

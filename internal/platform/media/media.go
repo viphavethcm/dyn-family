@@ -37,11 +37,13 @@ type Upload struct {
 	ExpiresAt string            `json:"expiresAt"`
 }
 
-// Store signs uploads and reads and checks that an object exists.
+// Store signs uploads and reads, checks that an object exists and deletes
+// one that nothing refers to any more.
 type Store interface {
 	PresignUpload(ctx context.Context, key string) (Upload, error)
 	PresignGet(ctx context.Context, key string) (string, error)
 	Exists(ctx context.Context, key string) (bool, error)
+	Delete(ctx context.Context, key string) error
 }
 
 // S3 is the real Store.
@@ -103,6 +105,12 @@ func (m *S3) Exists(ctx context.Context, key string) (bool, error) {
 	}
 }
 
+// Delete removes key; a missing key is not an error.
+func (m *S3) Delete(ctx context.Context, key string) error {
+	_, err := m.Client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(m.Bucket), Key: aws.String(key)})
+	return err
+}
+
 // Memory is a Store for tests: keys become "uploaded" with MarkUploaded.
 type Memory struct{ uploaded map[string]bool }
 
@@ -121,3 +129,8 @@ func (m *Memory) PresignGet(_ context.Context, key string) (string, error) {
 }
 
 func (m *Memory) Exists(_ context.Context, key string) (bool, error) { return m.uploaded[key], nil }
+
+func (m *Memory) Delete(_ context.Context, key string) error {
+	delete(m.uploaded, key)
+	return nil
+}

@@ -128,6 +128,9 @@ func ReadBody(c *gin.Context) ([]byte, error) {
 
 const loggerKey = "familyhub.logger"
 
+// Logger is the request's logger (logx: masks PII). Handlers log through it.
+func Logger(c *gin.Context) *slog.Logger { return logger(c) }
+
 func logger(c *gin.Context) *slog.Logger {
 	if l, ok := c.Get(loggerKey); ok {
 		return l.(*slog.Logger)

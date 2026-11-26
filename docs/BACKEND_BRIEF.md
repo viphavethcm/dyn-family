@@ -138,7 +138,7 @@ Test chặn mọi wildcard ngoài danh sách này.
 | Pipeline | `stack/family-hub-<stage>/*` | ARN stack có ID do AWS sinh |
 | Permissions boundary | prod: log stream của 4 log group cụ thể; stg: `log-group:/aws/lambda/family-hub-*-stg:log-stream:*`; cả hai: `table/family-hub-*-<stage>` (+`/index/gsi1`) | Trần quyền chung cho mọi role của app |
 | Bucket policy artifact | `Deny s3:*` khi không dùng TLS | Là lệnh cấm, không cấp quyền |
-| Role `family-hub-user-family` / `-personality` + boundary | `s3:::family-hub-media/dreams/*` và `/vocab/*` (chỉ `PutObject`, `GetObject`) | Ảnh ước mơ: tên object là UUID do server sinh. Di duyệt S3 ngày 2026-11-23: một bucket chung stg/prod, để phẳng trong `dreams/` |
+| Role `family-hub-user-family` / `-personality` + boundary | `s3:::family-hub-media/dreams/*` và `/vocab/*` (`PutObject`, `GetObject`; riêng `vocab/*` thêm `DeleteObject` cho role personality) | Ảnh ước mơ: tên object là UUID do server sinh. Di duyệt S3 ngày 2026-11-23: một bucket chung stg/prod, để phẳng trong `dreams/`. Xoá thẻ từ vựng, đổi/gỡ ảnh, xoá chủ đề thì xoá luôn ảnh trên S3 (Di 2026-11-26) |
 | Bucket policy `family-hub-media` | `Deny s3:*` khi không dùng TLS | Là lệnh cấm |
 
 Role CloudFormation **không có** `dynamodb:DeleteTable`: pipeline không xoá được bảng.

@@ -31,6 +31,20 @@ func kindOf(c cardItem) string {
 	return kindNote
 }
 
+// dropPhotos deletes vocabulary pictures nothing refers to any more (a
+// deleted card, a replaced or removed picture; Di 26/11). Best effort: the
+// data change already happened, a leftover object only costs storage.
+func (s *Service) dropPhotos(c *gin.Context, keys ...*string) {
+	for _, key := range keys {
+		if key == nil || !strings.HasPrefix(*key, media.VocabPrefix) || s.Media == nil {
+			continue
+		}
+		if err := s.Media.Delete(c.Request.Context(), *key); err != nil {
+			web.Logger(c).Warn("vocabulary picture not deleted", "err", err)
+		}
+	}
+}
+
 // photoURL signs a short read of a vocabulary picture. Signing is local
 // (no network call), so it is cheap for every card of a grid page.
 func (s *Service) photoURL(key *string) *string {
