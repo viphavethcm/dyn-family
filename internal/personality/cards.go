@@ -67,9 +67,11 @@ type cardItem struct {
 	// (WhatToDo holds the English one) (Di, 26/11).
 	PartOfSpeech *string `dynamodbav:"partOfSpeech,omitempty"`
 	MeaningVi    *string `dynamodbav:"meaningVi,omitempty"`
-	Version      int64   `dynamodbav:"version"`
-	CreatedAt    string  `dynamodbav:"createdAt"`
-	UpdatedAt    string  `dynamodbav:"updatedAt"`
+	// SoundKey is the word's pronunciation MP3 under soundtext/ (Di, 27/11).
+	SoundKey  *string `dynamodbav:"soundKey,omitempty"`
+	Version   int64   `dynamodbav:"version"`
+	CreatedAt string  `dynamodbav:"createdAt"`
+	UpdatedAt string  `dynamodbav:"updatedAt"`
 	// Sparse review index (gsi1).
 	IndexPK string `dynamodbav:"gsi1pk,omitempty"`
 	IndexSK string `dynamodbav:"gsi1sk,omitempty"`
@@ -161,9 +163,13 @@ type Card struct {
 	PhotoKey     *string `json:"photoKey"`
 	PartOfSpeech *string `json:"partOfSpeech"`
 	MeaningVi    *string `json:"meaningVi"`
-	Version      int64   `json:"version"`
-	CreatedAt    string  `json:"createdAt"`
-	UpdatedAt    string  `json:"updatedAt"`
+	// SoundURL is a presigned GET of the pronunciation (15 minutes);
+	// SoundKey is sent back unchanged by an edit that keeps it.
+	SoundURL  *string `json:"soundUrl"`
+	SoundKey  *string `json:"soundKey"`
+	Version   int64   `json:"version"`
+	CreatedAt string  `json:"createdAt"`
+	UpdatedAt string  `json:"updatedAt"`
 }
 
 // noteTitles resolves note titles once per request.
@@ -206,8 +212,9 @@ func (s *Service) toCard(c cardItem, titles *noteTitles) Card {
 		State: state, Status: status, Due: state == stateDue, Step: c.Step, IntervalDays: c.IntervalDays,
 		NextReviewDate: c.NextReviewDate, LastReviewedAt: c.LastReviewedAt, FirstReviewedAt: c.FirstReviewedAt,
 		LastReviewID: c.LastReviewID, Kind: kindOf(c), Phonetic: c.Phonetic, Example: c.Example,
-		ExampleTranslation: c.ExampleTranslation, PhotoURL: s.photoURL(c.PhotoKey), PhotoKey: c.PhotoKey,
+		ExampleTranslation: c.ExampleTranslation, PhotoURL: s.signedURL(c.PhotoKey), PhotoKey: c.PhotoKey,
 		PartOfSpeech: c.PartOfSpeech, MeaningVi: c.MeaningVi,
+		SoundURL: s.signedURL(c.SoundKey), SoundKey: c.SoundKey,
 		Version: c.Version, CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt,
 	}
 	// R1-22.6: no note ever (noteId null) vs. the note was deleted.
@@ -401,6 +408,7 @@ func (s *Service) updateCard(c *gin.Context) {
 		PhotoKey           *string `json:"photoKey"`
 		PartOfSpeech       *string `json:"partOfSpeech"`
 		MeaningVi          *string `json:"meaningVi"`
+		SoundKey           *string `json:"soundKey"`
 	}
 	if err := web.DecodeJSON(c, &req); err != nil {
 		web.Fail(c, err)
@@ -416,7 +424,7 @@ func (s *Service) updateCard(c *gin.Context) {
 		word = vocabInput{
 			ID: cur.ID, Word: req.Front, Meaning: req.WhatToDo, Phonetic: req.Phonetic, Example: req.Example,
 			ExampleTranslation: req.ExampleTranslation, PhotoKey: req.PhotoKey,
-			PartOfSpeech: req.PartOfSpeech, MeaningVi: req.MeaningVi,
+			PartOfSpeech: req.PartOfSpeech, MeaningVi: req.MeaningVi, SoundKey: req.SoundKey,
 		}
 		if err := word.validate(); err != nil {
 			web.Fail(c, err)
@@ -441,10 +449,16 @@ func (s *Service) updateCard(c *gin.Context) {
 			return
 		}
 	}
-	// A new picture must be uploaded already; the old one stays in S3.
+	// A new picture or pronunciation must be uploaded already.
 	if vocab && word.PhotoKey != nil && (cur.PhotoKey == nil || *cur.PhotoKey != *word.PhotoKey) {
 		if exists, err := s.Media.Exists(c.Request.Context(), *word.PhotoKey); err != nil || !exists {
 			web.Fail(c, apierr.Validation("Ảnh chưa tải lên xong. Vui lòng thử lại."))
+			return
+		}
+	}
+	if vocab && word.SoundKey != nil && (cur.SoundKey == nil || *cur.SoundKey != *word.SoundKey) {
+		if exists, err := s.Media.Exists(c.Request.Context(), *word.SoundKey); err != nil || !exists {
+			web.Fail(c, apierr.Validation("File âm thanh chưa tải lên xong. Vui lòng thử lại."))
 			return
 		}
 	}
@@ -454,7 +468,7 @@ func (s *Service) updateCard(c *gin.Context) {
 	if vocab {
 		next.Phonetic, next.Example, next.ExampleTranslation, next.PhotoKey =
 			word.Phonetic, word.Example, word.ExampleTranslation, word.PhotoKey
-		next.PartOfSpeech, next.MeaningVi = word.PartOfSpeech, word.MeaningVi
+		next.PartOfSpeech, next.MeaningVi, next.SoundKey = word.PartOfSpeech, word.MeaningVi, word.SoundKey
 	} else {
 		next.Keywords, next.Pitfalls = req.Keywords, req.Pitfalls
 	}
@@ -480,8 +494,11 @@ func (s *Service) updateCard(c *gin.Context) {
 		web.Fail(c, err)
 		return
 	}
-	if cur.PhotoKey != nil && (next.PhotoKey == nil || *next.PhotoKey != *cur.PhotoKey) {
-		s.dropPhotos(c, cur.PhotoKey)
+	if replaced(cur.PhotoKey, next.PhotoKey) {
+		s.dropMedia(c, cur.PhotoKey)
+	}
+	if replaced(cur.SoundKey, next.SoundKey) {
+		s.dropMedia(c, cur.SoundKey)
 	}
 	c.JSON(http.StatusOK, s.toCard(next, titles))
 }
@@ -502,7 +519,7 @@ func (s *Service) deleteCard(c *gin.Context) {
 		web.Fail(c, notFound(err))
 		return
 	}
-	s.dropPhotos(c, card.PhotoKey)
+	s.dropMedia(c, card.PhotoKey, card.SoundKey)
 	c.Status(http.StatusNoContent)
 }
 

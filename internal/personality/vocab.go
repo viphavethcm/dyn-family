@@ -32,23 +32,30 @@ func kindOf(c cardItem) string {
 	return kindNote
 }
 
-// dropPhotos deletes vocabulary pictures nothing refers to any more (a
-// deleted card, a replaced or removed picture; Di 26/11). Best effort: the
-// data change already happened, a leftover object only costs storage.
-func (s *Service) dropPhotos(c *gin.Context, keys ...*string) {
+// dropMedia deletes vocabulary pictures and pronunciations nothing refers
+// to any more (a deleted card, a replaced or removed file; Di 26-27/11).
+// Best effort: the data change already happened, a leftover object only
+// costs storage.
+func (s *Service) dropMedia(c *gin.Context, keys ...*string) {
 	for _, key := range keys {
-		if key == nil || !strings.HasPrefix(*key, media.VocabPrefix) || s.Media == nil {
+		if key == nil || s.Media == nil ||
+			!(strings.HasPrefix(*key, media.VocabPrefix) || strings.HasPrefix(*key, media.SoundPrefix)) {
 			continue
 		}
 		if err := s.Media.Delete(c.Request.Context(), *key); err != nil {
-			web.Logger(c).Warn("vocabulary picture not deleted", "err", err)
+			web.Logger(c).Warn("vocabulary media not deleted", "err", err)
 		}
 	}
 }
 
-// photoURL signs a short read of a vocabulary picture. Signing is local
+// replaced reports whether a card's media key changed from cur to next.
+func replaced(cur, next *string) bool {
+	return cur != nil && (next == nil || *next != *cur)
+}
+
+// signedURL signs a short read of a vocabulary picture or pronunciation. Signing is local
 // (no network call), so it is cheap for every card of a grid page.
-func (s *Service) photoURL(key *string) *string {
+func (s *Service) signedURL(key *string) *string {
 	if key == nil || *key == "" || s.Media == nil {
 		return nil
 	}
@@ -69,6 +76,18 @@ func (s *Service) newVocabPhoto(c *gin.Context) {
 	c.JSON(http.StatusCreated, gin.H{"photoKey": key, "upload": up})
 }
 
+// newVocabSound reserves a key for a word's pronunciation (an MP3 of at
+// most 5 MB) and signs its upload; the card refers to it by soundKey.
+func (s *Service) newVocabSound(c *gin.Context) {
+	key := media.SoundPrefix + uuid.NewString() + ".mp3"
+	up, err := s.Media.PresignUpload(c.Request.Context(), key)
+	if err != nil {
+		web.Fail(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, gin.H{"soundKey": key, "upload": up})
+}
+
 // wordClasses are the parts of speech a word card can have (Di, 26/11).
 var wordClasses = []string{"noun", "verb", "adj", "adv", "pron", "prep", "conj", "interj", "phrase"}
 
@@ -84,6 +103,8 @@ type vocabInput struct {
 	// meaning, MeaningVi the Vietnamese one; at least one is needed.
 	PartOfSpeech *string `json:"partOfSpeech"`
 	MeaningVi    *string `json:"meaningVi"`
+	// SoundKey: the pronunciation from POST /v1/vocab/sounds (optional).
+	SoundKey *string `json:"soundKey"`
 	// NoteID links the word to a note of the same topic (optional).
 	NoteID *string `json:"noteId"`
 }
@@ -93,6 +114,7 @@ func (in *vocabInput) validate() error {
 	in.Phonetic, in.Example, in.ExampleTranslation = optional(in.Phonetic), optional(in.Example), optional(in.ExampleTranslation)
 	in.PhotoKey, in.NoteID = optional(in.PhotoKey), optional(in.NoteID)
 	in.PartOfSpeech, in.MeaningVi = optional(in.PartOfSpeech), optional(in.MeaningVi)
+	in.SoundKey = optional(in.SoundKey)
 	switch {
 	case uuid.Validate(in.ID) != nil:
 		return apierr.Validation("Mã thẻ không hợp lệ.")
@@ -116,6 +138,9 @@ func (in *vocabInput) validate() error {
 		return apierr.Validation("Câu dịch tối đa 500 ký tự.")
 	case in.PhotoKey != nil && (!strings.HasPrefix(*in.PhotoKey, media.VocabPrefix) || strings.Contains(*in.PhotoKey, "..")):
 		return apierr.Validation("Ảnh không hợp lệ.")
+	case in.SoundKey != nil && (!strings.HasPrefix(*in.SoundKey, media.SoundPrefix) ||
+		!strings.HasSuffix(*in.SoundKey, ".mp3") || strings.Contains(*in.SoundKey, "..")):
+		return apierr.Validation("File âm thanh không hợp lệ.")
 	}
 	return nil
 }
@@ -146,11 +171,17 @@ func (s *Service) createVocab(c *gin.Context) {
 			return
 		}
 	}
+	if req.SoundKey != nil {
+		if exists, err := s.Media.Exists(ctx, *req.SoundKey); err != nil || !exists {
+			web.Fail(c, apierr.Validation("File âm thanh chưa tải lên xong. Vui lòng thử lại."))
+			return
+		}
+	}
 	now := s.Clock.Now()
 	card := cardItem{
 		ID: req.ID, TopicID: topic.ID, NoteID: noteID, SortKey: newSortKey(now), Front: req.Word, WhatToDo: req.Meaning,
 		Kind: kindVocab, Phonetic: req.Phonetic, Example: req.Example, ExampleTranslation: req.ExampleTranslation,
-		PhotoKey: req.PhotoKey, PartOfSpeech: req.PartOfSpeech, MeaningVi: req.MeaningVi, Version: 1, CreatedAt: now.Format(time.RFC3339), UpdatedAt: now.Format(time.RFC3339),
+		PhotoKey: req.PhotoKey, PartOfSpeech: req.PartOfSpeech, MeaningVi: req.MeaningVi, SoundKey: req.SoundKey, Version: 1, CreatedAt: now.Format(time.RFC3339), UpdatedAt: now.Format(time.RFC3339),
 	}
 	if s.putNewCard(c, card) {
 		c.JSON(http.StatusCreated, s.toCard(card, s.titles(c)))

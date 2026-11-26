@@ -60,6 +60,24 @@ func TestCARD31_VocabularyCard(t *testing.T) {
 	if ok, _ := h.media.Exists(context.Background(), key2); ok {
 		t.Fatal("deleted card's picture still in the bucket")
 	}
+	// A pronunciation MP3: uploaded first, signed on read, deleted with the card.
+	sound := h.must(t, h.do(t, di, "POST", "/v1/vocab/sounds", nil), 201)
+	soundKey := sound["soundKey"].(string)
+	said := map[string]any{"id": uuid.NewString(), "word": "hello", "meaning": "greeting", "soundKey": soundKey}
+	h.must(t, h.do(t, di, "POST", "/v1/topics/"+topic+"/vocab", said), 400) // not uploaded yet
+	h.media.MarkUploaded(soundKey)
+	spoken := h.must(t, h.do(t, di, "POST", "/v1/topics/"+topic+"/vocab", said), 201)
+	if spoken["soundUrl"] == nil || spoken["soundKey"] != soundKey {
+		t.Fatalf("sound: %v", spoken)
+	}
+	h.must(t, h.do(t, di, "DELETE", "/v1/cards/"+spoken["id"].(string), nil), 204)
+	if ok, _ := h.media.Exists(context.Background(), soundKey); ok {
+		t.Fatal("deleted card's sound still in the bucket")
+	}
+	h.must(t, h.do(t, di, "POST", "/v1/topics/"+topic+"/vocab", map[string]any{
+		"id": uuid.NewString(), "word": "x", "meaning": "y", "soundKey": "vocab/not-a-sound.jpg",
+	}), 400)
+
 	// Part of speech and the Vietnamese meaning; one meaning is enough.
 	viOnly := h.must(t, h.do(t, di, "POST", "/v1/topics/"+topic+"/vocab", map[string]any{
 		"id": uuid.NewString(), "word": "run", "partOfSpeech": "verb", "meaningVi": "chạy",

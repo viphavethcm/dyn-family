@@ -9,6 +9,7 @@ package media
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -21,8 +22,12 @@ const (
 	DreamsPrefix = "dreams/"
 	// Prefix of every vocabulary picture (BE-18).
 	VocabPrefix = "vocab/"
-	// ContentType is the only type accepted (the app sends JPEG).
+	// Prefix of every word's pronunciation, an MP3 (Di, 27/11).
+	SoundPrefix = "soundtext/"
+	// ContentType is the type of a picture (the app sends JPEG).
 	ContentType = "image/jpeg"
+	// SoundType is the type of a pronunciation file.
+	SoundType = "audio/mpeg"
 	// MaxBytes caps one upload.
 	MaxBytes = 5 * 1024 * 1024
 	// UploadTTL and ReadTTL keep presigned URLs short-lived.
@@ -59,21 +64,32 @@ func NewS3(client *s3.Client, bucket string) *S3 {
 	return &S3{Client: client, Presign: s3.NewPresignClient(client), Bucket: bucket, Now: time.Now}
 }
 
-// PresignUpload signs a POST for exactly key, JPEG only, at most 5 MB.
+// TypeOf is the only content type accepted for key: MP3 for a ".mp3" key,
+// JPEG otherwise.
+func TypeOf(key string) string {
+	if strings.HasSuffix(key, ".mp3") {
+		return SoundType
+	}
+	return ContentType
+}
+
+// PresignUpload signs a POST for exactly key, of TypeOf(key) only, at most
+// 5 MB.
 func (m *S3) PresignUpload(ctx context.Context, key string) (Upload, error) {
+	contentType := TypeOf(key)
 	req, err := m.Presign.PresignPostObject(ctx, &s3.PutObjectInput{
 		Bucket: aws.String(m.Bucket), Key: aws.String(key),
 	}, func(o *s3.PresignPostOptions) {
 		o.Expires = UploadTTL
 		o.Conditions = []any{
 			[]any{"content-length-range", 1, MaxBytes},
-			map[string]string{"Content-Type": ContentType},
+			map[string]string{"Content-Type": contentType},
 		}
 	})
 	if err != nil {
 		return Upload{}, err
 	}
-	fields := map[string]string{"Content-Type": ContentType}
+	fields := map[string]string{"Content-Type": contentType}
 	for k, v := range req.Values {
 		fields[k] = v
 	}
@@ -121,7 +137,7 @@ func NewMemory() *Memory { return &Memory{uploaded: map[string]bool{}} }
 func (m *Memory) MarkUploaded(key string) { m.uploaded[key] = true }
 
 func (m *Memory) PresignUpload(_ context.Context, key string) (Upload, error) {
-	return Upload{URL: "https://media.example/upload", Fields: map[string]string{"key": key, "Content-Type": ContentType}}, nil
+	return Upload{URL: "https://media.example/upload", Fields: map[string]string{"key": key, "Content-Type": TypeOf(key)}}, nil
 }
 
 func (m *Memory) PresignGet(_ context.Context, key string) (string, error) {

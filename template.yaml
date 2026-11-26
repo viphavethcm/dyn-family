@@ -223,7 +223,9 @@ Resources:
                 Effect: Allow
                 Action: [s3:PutObject, s3:GetObject, s3:DeleteObject]
                 Resource:
-                  Fn::Sub: arn:${AWS::Partition}:s3:::family-hub-media/vocab/*
+                  - Fn::Sub: arn:${AWS::Partition}:s3:::family-hub-media/vocab/*
+                  # Pronunciation MP3s of word cards (Di, 27/11).
+                  - Fn::Sub: arn:${AWS::Partition}:s3:::family-hub-media/soundtext/*
 
   UserFamilyRole:
     Type: AWS::IAM::Role
@@ -411,6 +413,9 @@ Resources:
         NewVocabPhoto:
           Type: HttpApi
           Properties: { ApiId: { Ref: IngressApi }, Method: POST, Path: /v1/vocab/photos }
+        NewVocabSound:
+          Type: HttpApi
+          Properties: { ApiId: { Ref: IngressApi }, Method: POST, Path: /v1/vocab/sounds }
         CreateVocab:
           Type: HttpApi
           Properties: { ApiId: { Ref: IngressApi }, Method: POST, Path: "/v1/topics/{id}/vocab" }

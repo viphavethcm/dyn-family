@@ -333,7 +333,7 @@ func (s *Service) deleteTopic(c *gin.Context) {
 	var photos []*string
 	for _, card := range cards {
 		keys = append(keys, cardRefPrefix+card.ID)
-		photos = append(photos, card.PhotoKey)
+		photos = append(photos, card.PhotoKey, card.SoundKey)
 	}
 	const batch = 50
 	for i := 0; i < len(keys); i += batch {
@@ -346,7 +346,7 @@ func (s *Service) deleteTopic(c *gin.Context) {
 			return
 		}
 	}
-	s.dropPhotos(c, photos...)
+	s.dropMedia(c, photos...)
 	c.Status(http.StatusNoContent)
 }
 

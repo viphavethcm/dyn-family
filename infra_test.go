@@ -152,7 +152,7 @@ func statements(d doc) []doc {
 // Documented wildcard exceptions (docs/BACKEND_BRIEF.md, "Ngoại lệ S5").
 var appWildcards = []*regexp.Regexp{
 	regexp.MustCompile(`:log-group:/aws/lambda/family-hub-[a-z-]+:log-stream:\*$`),
-	regexp.MustCompile(`:s3:::family-hub-media/(dreams|vocab)/\*$`),
+	regexp.MustCompile(`:s3:::family-hub-media/(dreams|vocab|soundtext)/\*$`),
 }
 
 var pipelineWildcards = append([]*regexp.Regexp{

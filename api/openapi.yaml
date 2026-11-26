@@ -1100,6 +1100,31 @@ paths:
         '403': { $ref: '#/components/responses/GatewayForbidden' }
         '500': { $ref: '#/components/responses/InternalError' }
 
+  /v1/vocab/sounds:
+    post:
+      tags: [cards]
+      operationId: newVocabSound
+      summary: Xin chỗ tải file phát âm (MP3) cho thẻ từ vựng
+      description: |
+        Khoá `soundtext/<uuid>.mp3` trong bucket `family-hub-media`. App tải lên bằng presigned POST (5 phút,
+        chỉ `audio/mpeg`, ≤ 5 MB) rồi gửi `soundKey` khi tạo hoặc sửa thẻ (Di 27/11).
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '201':
+          description: Chỗ tải lên
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [soundKey, upload]
+                properties:
+                  soundKey: { type: string, example: "soundtext/3f1c2b4a-5d6e-4f70-8a9b-0c1d2e3f4a5b.mp3" }
+                  upload: { $ref: '#/components/schemas/GoalPhotoUpload/properties/upload' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/GatewayForbidden' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
   /v1/topics/{id}/vocab:
     parameters:
       - $ref: '#/components/parameters/TopicId'
@@ -1133,6 +1158,7 @@ paths:
                 example: { type: string, maxLength: 500, nullable: true }
                 exampleTranslation: { type: string, maxLength: 500, nullable: true }
                 photoKey: { type: string, nullable: true, description: "Từ POST /v1/vocab/photos, đã tải lên" }
+                soundKey: { type: string, nullable: true, description: "Từ POST /v1/vocab/sounds, đã tải lên" }
                 noteId: { type: string, format: uuid, nullable: true, description: "Ghi chú cùng chủ đề mà từ này được tạo từ đó (không bắt buộc)" }
       responses:
         '201':
@@ -1632,6 +1658,8 @@ components:
         photoKey: { type: string, nullable: true, description: "Khoá ảnh (vocab/…); gửi lại nguyên khi sửa thẻ mà giữ ảnh" }
         partOfSpeech: { $ref: '#/components/schemas/PartOfSpeech' }
         meaningVi: { type: string, nullable: true, description: "Thẻ từ vựng: nghĩa Tiếng Việt (whatToDo là nghĩa Tiếng Anh)" }
+        soundUrl: { type: string, format: uri, nullable: true, description: "Phát âm MP3, presigned GET 15 phút" }
+        soundKey: { type: string, nullable: true, description: "Khoá file phát âm (soundtext/…); gửi lại nguyên khi sửa thẻ mà giữ âm thanh" }
         version: { type: integer, minimum: 1 }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
@@ -1659,6 +1687,7 @@ components:
         noteId: { type: string, format: uuid, nullable: true, description: "Ghi chú gắn (cùng chủ đề), không bắt buộc; ở PUT gửi null để gỡ (R1-22.5)" }
         partOfSpeech: { $ref: '#/components/schemas/PartOfSpeech' }
         meaningVi: { type: string, maxLength: 300, nullable: true, description: "Chỉ thẻ từ vựng" }
+        soundKey: { type: string, nullable: true, description: "Chỉ thẻ từ vựng. Giữ: gửi lại soundKey hiện có; đổi: khoá mới đã tải lên; null: gỡ" }
         phonetic: { type: string, maxLength: 100, nullable: true, description: "Chỉ thẻ từ vựng" }
         example: { type: string, maxLength: 500, nullable: true, description: "Chỉ thẻ từ vựng" }
         exampleTranslation: { type: string, maxLength: 500, nullable: true, description: "Chỉ thẻ từ vựng" }

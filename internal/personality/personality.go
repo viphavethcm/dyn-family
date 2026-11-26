@@ -60,6 +60,7 @@ func (s *Service) Register(r *gin.Engine) {
 	v1.DELETE("/cards/:id", s.deletes, s.deleteCard)
 
 	v1.POST("/vocab/photos", s.writes, s.newVocabPhoto) // BE-18
+	v1.POST("/vocab/sounds", s.writes, s.newVocabSound) // pronunciation MP3 (Di, 27/11)
 	v1.POST("/topics/:id/vocab", s.writes, s.createVocab)
 
 	v1.POST("/reviews", s.writes, s.createReview) // BE-08
