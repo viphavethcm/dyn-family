@@ -656,7 +656,10 @@ paths:
       tags: [cards]
       operationId: updateCard
       summary: Sửa nội dung thẻ
-      description: Không đổi lịch ôn. Lệch `version` trả `409 VERSION_CONFLICT` kèm `current`.
+      description: >-
+        Không đổi lịch ôn. Lệch `version` trả `409 VERSION_CONFLICT` kèm `current`.
+        Thẻ từ vựng: `front` là từ, `whatToDo` là nghĩa, cùng `phonetic`, `example`,
+        `exampleTranslation`, `photoKey` (thay toàn bộ); `keywords`, `pitfalls` bị bỏ qua.
       x-ticket: BE-06
       x-uac: [CARD-1.2]
       parameters:
@@ -1623,6 +1626,7 @@ components:
         example: { type: string, nullable: true, description: "Từ được tô đậm khi ôn" }
         exampleTranslation: { type: string, nullable: true }
         photoUrl: { type: string, format: uri, nullable: true, description: "Presigned GET 15 phút" }
+        photoKey: { type: string, nullable: true, description: "Khoá ảnh (vocab/…); gửi lại nguyên khi sửa thẻ mà giữ ảnh" }
         version: { type: integer, minimum: 1 }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
@@ -1648,6 +1652,10 @@ components:
         keywords: { type: string, maxLength: 300, nullable: true }
         pitfalls: { type: string, maxLength: 1000, nullable: true }
         noteId: { type: string, format: uuid, nullable: true, description: "Ghi chú gắn (cùng chủ đề), không bắt buộc; ở PUT gửi null để gỡ (R1-22.5)" }
+        phonetic: { type: string, maxLength: 100, nullable: true, description: "Chỉ thẻ từ vựng" }
+        example: { type: string, maxLength: 500, nullable: true, description: "Chỉ thẻ từ vựng" }
+        exampleTranslation: { type: string, maxLength: 500, nullable: true, description: "Chỉ thẻ từ vựng" }
+        photoKey: { type: string, nullable: true, description: "Chỉ thẻ từ vựng. Giữ ảnh: gửi lại photoKey hiện có; đổi ảnh: khoá mới đã tải lên; null: gỡ ảnh" }
     CardPage:
       type: object
       required: [items, totalCount, shownCount, nextCursor]

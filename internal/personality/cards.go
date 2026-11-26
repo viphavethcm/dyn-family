@@ -153,9 +153,11 @@ type Card struct {
 	Example            *string `json:"example"`
 	ExampleTranslation *string `json:"exampleTranslation"`
 	PhotoURL           *string `json:"photoUrl"`
-	Version            int64   `json:"version"`
-	CreatedAt          string  `json:"createdAt"`
-	UpdatedAt          string  `json:"updatedAt"`
+	// PhotoKey is sent back unchanged by an edit that keeps the picture.
+	PhotoKey  *string `json:"photoKey"`
+	Version   int64   `json:"version"`
+	CreatedAt string  `json:"createdAt"`
+	UpdatedAt string  `json:"updatedAt"`
 }
 
 // noteTitles resolves note titles once per request.
@@ -198,7 +200,7 @@ func (s *Service) toCard(c cardItem, titles *noteTitles) Card {
 		State: state, Status: status, Due: state == stateDue, Step: c.Step, IntervalDays: c.IntervalDays,
 		NextReviewDate: c.NextReviewDate, LastReviewedAt: c.LastReviewedAt, FirstReviewedAt: c.FirstReviewedAt,
 		LastReviewID: c.LastReviewID, Kind: kindOf(c), Phonetic: c.Phonetic, Example: c.Example,
-		ExampleTranslation: c.ExampleTranslation, PhotoURL: s.photoURL(c.PhotoKey),
+		ExampleTranslation: c.ExampleTranslation, PhotoURL: s.photoURL(c.PhotoKey), PhotoKey: c.PhotoKey,
 		Version: c.Version, CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt,
 	}
 	// R1-22.6: no note ever (noteId null) vs. the note was deleted.
@@ -384,17 +386,35 @@ func (s *Service) updateCard(c *gin.Context) {
 	var req struct {
 		Version int64 `json:"version"`
 		cardInput
+		// Vocabulary cards only (front = word, whatToDo = meaning). PUT
+		// replaces them: null photoKey removes the picture.
+		Phonetic           *string `json:"phonetic"`
+		Example            *string `json:"example"`
+		ExampleTranslation *string `json:"exampleTranslation"`
+		PhotoKey           *string `json:"photoKey"`
 	}
 	if err := web.DecodeJSON(c, &req); err != nil {
 		web.Fail(c, err)
 		return
 	}
-	if err := req.validate(); err != nil {
-		web.Fail(c, err)
-		return
-	}
 	cur, ok := s.loadCard(c, c.Param("id"))
 	if !ok {
+		return
+	}
+	vocab := kindOf(cur) == kindVocab
+	var word vocabInput
+	if vocab {
+		word = vocabInput{
+			ID: cur.ID, Word: req.Front, Meaning: req.WhatToDo, Phonetic: req.Phonetic, Example: req.Example,
+			ExampleTranslation: req.ExampleTranslation, PhotoKey: req.PhotoKey,
+		}
+		if err := word.validate(); err != nil {
+			web.Fail(c, err)
+			return
+		}
+		req.Front, req.WhatToDo, req.NoteID = word.Word, word.Meaning, optional(req.NoteID)
+	} else if err := req.validate(); err != nil {
+		web.Fail(c, err)
 		return
 	}
 	titles := s.titles(c)
@@ -411,9 +431,22 @@ func (s *Service) updateCard(c *gin.Context) {
 			return
 		}
 	}
+	// A new picture must be uploaded already; the old one stays in S3.
+	if vocab && word.PhotoKey != nil && (cur.PhotoKey == nil || *cur.PhotoKey != *word.PhotoKey) {
+		if exists, err := s.Media.Exists(c.Request.Context(), *word.PhotoKey); err != nil || !exists {
+			web.Fail(c, apierr.Validation("Ảnh chưa tải lên xong. Vui lòng thử lại."))
+			return
+		}
+	}
 	p := store.ForUser(web.Identity(c))
 	next := cur
-	next.Front, next.WhatToDo, next.Keywords, next.Pitfalls = req.Front, req.WhatToDo, req.Keywords, req.Pitfalls
+	next.Front, next.WhatToDo = req.Front, req.WhatToDo
+	if vocab {
+		next.Phonetic, next.Example, next.ExampleTranslation, next.PhotoKey =
+			word.Phonetic, word.Example, word.ExampleTranslation, word.PhotoKey
+	} else {
+		next.Keywords, next.Pitfalls = req.Keywords, req.Pitfalls
+	}
 	next.NoteID, next.Version, next.UpdatedAt = noteID, cur.Version+1, s.now()
 	next.reindex(p)
 	ops := []store.TxOp{{SK: cardKey(next), Put: next, Cond: store.Condition{ExpectedVersion: store.Version(cur.Version)}}}

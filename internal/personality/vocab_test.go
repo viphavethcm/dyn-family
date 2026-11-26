@@ -29,6 +29,22 @@ func TestCARD31_VocabularyCard(t *testing.T) {
 	if grid["totalCount"] != float64(1) {
 		t.Fatalf("grid: %v", grid)
 	}
+	// Editing a word: new meaning and translation, picture kept, then removed.
+	id := card["id"].(string)
+	edit := map[string]any{
+		"version": card["version"], "front": "resilient", "whatToDo": "bền bỉ", "phonetic": "/rɪˈzɪliənt/",
+		"example": "She is resilient.", "exampleTranslation": "Cô ấy bền bỉ.", "photoKey": card["photoKey"],
+	}
+	edited := h.must(t, h.do(t, di, "PUT", "/v1/cards/"+id, edit), 200)
+	if edited["whatToDo"] != "bền bỉ" || edited["exampleTranslation"] != "Cô ấy bền bỉ." || edited["photoUrl"] == nil {
+		t.Fatalf("edited: %v", edited)
+	}
+	edit["version"], edit["photoKey"] = edited["version"], "vocab/not-uploaded.jpg"
+	h.must(t, h.do(t, di, "PUT", "/v1/cards/"+id, edit), 400)
+	edit["photoKey"] = nil
+	if got := h.must(t, h.do(t, di, "PUT", "/v1/cards/"+id, edit), 200); got["photoUrl"] != nil {
+		t.Fatalf("picture not removed: %v", got)
+	}
 	// Required fields and isolation (S7).
 	h.must(t, h.do(t, di, "POST", "/v1/topics/"+topic+"/vocab", map[string]any{"id": uuid.NewString(), "word": "x"}), 400)
 	h.must(t, h.do(t, bob, "POST", "/v1/topics/"+topic+"/vocab", map[string]any{"id": uuid.NewString(), "word": "x", "meaning": "y"}), 404)
