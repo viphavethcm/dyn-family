@@ -63,9 +63,13 @@ type cardItem struct {
 	Example            *string `dynamodbav:"example,omitempty"`
 	ExampleTranslation *string `dynamodbav:"exampleTranslation,omitempty"`
 	PhotoKey           *string `dynamodbav:"photoKey,omitempty"`
-	Version            int64   `dynamodbav:"version"`
-	CreatedAt          string  `dynamodbav:"createdAt"`
-	UpdatedAt          string  `dynamodbav:"updatedAt"`
+	// PartOfSpeech is one of wordClasses; MeaningVi the Vietnamese meaning
+	// (WhatToDo holds the English one) (Di, 26/11).
+	PartOfSpeech *string `dynamodbav:"partOfSpeech,omitempty"`
+	MeaningVi    *string `dynamodbav:"meaningVi,omitempty"`
+	Version      int64   `dynamodbav:"version"`
+	CreatedAt    string  `dynamodbav:"createdAt"`
+	UpdatedAt    string  `dynamodbav:"updatedAt"`
 	// Sparse review index (gsi1).
 	IndexPK string `dynamodbav:"gsi1pk,omitempty"`
 	IndexSK string `dynamodbav:"gsi1sk,omitempty"`
@@ -154,10 +158,12 @@ type Card struct {
 	ExampleTranslation *string `json:"exampleTranslation"`
 	PhotoURL           *string `json:"photoUrl"`
 	// PhotoKey is sent back unchanged by an edit that keeps the picture.
-	PhotoKey  *string `json:"photoKey"`
-	Version   int64   `json:"version"`
-	CreatedAt string  `json:"createdAt"`
-	UpdatedAt string  `json:"updatedAt"`
+	PhotoKey     *string `json:"photoKey"`
+	PartOfSpeech *string `json:"partOfSpeech"`
+	MeaningVi    *string `json:"meaningVi"`
+	Version      int64   `json:"version"`
+	CreatedAt    string  `json:"createdAt"`
+	UpdatedAt    string  `json:"updatedAt"`
 }
 
 // noteTitles resolves note titles once per request.
@@ -201,6 +207,7 @@ func (s *Service) toCard(c cardItem, titles *noteTitles) Card {
 		NextReviewDate: c.NextReviewDate, LastReviewedAt: c.LastReviewedAt, FirstReviewedAt: c.FirstReviewedAt,
 		LastReviewID: c.LastReviewID, Kind: kindOf(c), Phonetic: c.Phonetic, Example: c.Example,
 		ExampleTranslation: c.ExampleTranslation, PhotoURL: s.photoURL(c.PhotoKey), PhotoKey: c.PhotoKey,
+		PartOfSpeech: c.PartOfSpeech, MeaningVi: c.MeaningVi,
 		Version: c.Version, CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt,
 	}
 	// R1-22.6: no note ever (noteId null) vs. the note was deleted.
@@ -392,6 +399,8 @@ func (s *Service) updateCard(c *gin.Context) {
 		Example            *string `json:"example"`
 		ExampleTranslation *string `json:"exampleTranslation"`
 		PhotoKey           *string `json:"photoKey"`
+		PartOfSpeech       *string `json:"partOfSpeech"`
+		MeaningVi          *string `json:"meaningVi"`
 	}
 	if err := web.DecodeJSON(c, &req); err != nil {
 		web.Fail(c, err)
@@ -407,6 +416,7 @@ func (s *Service) updateCard(c *gin.Context) {
 		word = vocabInput{
 			ID: cur.ID, Word: req.Front, Meaning: req.WhatToDo, Phonetic: req.Phonetic, Example: req.Example,
 			ExampleTranslation: req.ExampleTranslation, PhotoKey: req.PhotoKey,
+			PartOfSpeech: req.PartOfSpeech, MeaningVi: req.MeaningVi,
 		}
 		if err := word.validate(); err != nil {
 			web.Fail(c, err)
@@ -444,6 +454,7 @@ func (s *Service) updateCard(c *gin.Context) {
 	if vocab {
 		next.Phonetic, next.Example, next.ExampleTranslation, next.PhotoKey =
 			word.Phonetic, word.Example, word.ExampleTranslation, word.PhotoKey
+		next.PartOfSpeech, next.MeaningVi = word.PartOfSpeech, word.MeaningVi
 	} else {
 		next.Keywords, next.Pitfalls = req.Keywords, req.Pitfalls
 	}

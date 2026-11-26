@@ -60,6 +60,16 @@ func TestCARD31_VocabularyCard(t *testing.T) {
 	if ok, _ := h.media.Exists(context.Background(), key2); ok {
 		t.Fatal("deleted card's picture still in the bucket")
 	}
+	// Part of speech and the Vietnamese meaning; one meaning is enough.
+	viOnly := h.must(t, h.do(t, di, "POST", "/v1/topics/"+topic+"/vocab", map[string]any{
+		"id": uuid.NewString(), "word": "run", "partOfSpeech": "verb", "meaningVi": "chạy",
+	}), 201)
+	if viOnly["partOfSpeech"] != "verb" || viOnly["meaningVi"] != "chạy" || viOnly["whatToDo"] != "" {
+		t.Fatalf("vi-only word: %v", viOnly)
+	}
+	h.must(t, h.do(t, di, "POST", "/v1/topics/"+topic+"/vocab", map[string]any{
+		"id": uuid.NewString(), "word": "run", "partOfSpeech": "noun-ish", "meaning": "x",
+	}), 400)
 	// Required fields and isolation (S7).
 	h.must(t, h.do(t, di, "POST", "/v1/topics/"+topic+"/vocab", map[string]any{"id": uuid.NewString(), "word": "x"}), 400)
 	h.must(t, h.do(t, bob, "POST", "/v1/topics/"+topic+"/vocab", map[string]any{"id": uuid.NewString(), "word": "x", "meaning": "y"}), 404)

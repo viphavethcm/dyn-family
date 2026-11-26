@@ -3,6 +3,7 @@ package personality
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -68,6 +69,9 @@ func (s *Service) newVocabPhoto(c *gin.Context) {
 	c.JSON(http.StatusCreated, gin.H{"photoKey": key, "upload": up})
 }
 
+// wordClasses are the parts of speech a word card can have (Di, 26/11).
+var wordClasses = []string{"noun", "verb", "adj", "adv", "pron", "prep", "conj", "interj", "phrase"}
+
 type vocabInput struct {
 	ID                 string  `json:"id"`
 	Word               string  `json:"word"`
@@ -76,6 +80,10 @@ type vocabInput struct {
 	Example            *string `json:"example"`
 	ExampleTranslation *string `json:"exampleTranslation"`
 	PhotoKey           *string `json:"photoKey"`
+	// PartOfSpeech: one of wordClasses (optional). Meaning is the English
+	// meaning, MeaningVi the Vietnamese one; at least one is needed.
+	PartOfSpeech *string `json:"partOfSpeech"`
+	MeaningVi    *string `json:"meaningVi"`
 	// NoteID links the word to a note of the same topic (optional).
 	NoteID *string `json:"noteId"`
 }
@@ -84,17 +92,22 @@ func (in *vocabInput) validate() error {
 	in.Word, in.Meaning = strings.TrimSpace(in.Word), strings.TrimSpace(in.Meaning)
 	in.Phonetic, in.Example, in.ExampleTranslation = optional(in.Phonetic), optional(in.Example), optional(in.ExampleTranslation)
 	in.PhotoKey, in.NoteID = optional(in.PhotoKey), optional(in.NoteID)
+	in.PartOfSpeech, in.MeaningVi = optional(in.PartOfSpeech), optional(in.MeaningVi)
 	switch {
 	case uuid.Validate(in.ID) != nil:
 		return apierr.Validation("Mã thẻ không hợp lệ.")
 	case in.Word == "":
 		return apierr.Validation("Từ không được để trống.")
-	case in.Meaning == "":
-		return apierr.Validation("Nghĩa không được để trống.")
+	case in.Meaning == "" && in.MeaningVi == nil:
+		return apierr.Validation("Cần nghĩa Tiếng Anh hoặc nghĩa Tiếng Việt.")
+	case in.MeaningVi != nil && utf8.RuneCountInString(*in.MeaningVi) > 300:
+		return apierr.Validation("Nghĩa Tiếng Việt tối đa 300 ký tự.")
+	case in.PartOfSpeech != nil && !slices.Contains(wordClasses, *in.PartOfSpeech):
+		return apierr.Validation("Loại từ không hợp lệ.")
 	case utf8.RuneCountInString(in.Word) > 100:
 		return apierr.Validation("Từ tối đa 100 ký tự.")
 	case utf8.RuneCountInString(in.Meaning) > 300:
-		return apierr.Validation("Nghĩa tối đa 300 ký tự.")
+		return apierr.Validation("Nghĩa Tiếng Anh tối đa 300 ký tự.")
 	case in.Phonetic != nil && utf8.RuneCountInString(*in.Phonetic) > 100:
 		return apierr.Validation("Phiên âm tối đa 100 ký tự.")
 	case in.Example != nil && utf8.RuneCountInString(*in.Example) > 500:
@@ -137,7 +150,7 @@ func (s *Service) createVocab(c *gin.Context) {
 	card := cardItem{
 		ID: req.ID, TopicID: topic.ID, NoteID: noteID, SortKey: newSortKey(now), Front: req.Word, WhatToDo: req.Meaning,
 		Kind: kindVocab, Phonetic: req.Phonetic, Example: req.Example, ExampleTranslation: req.ExampleTranslation,
-		PhotoKey: req.PhotoKey, Version: 1, CreatedAt: now.Format(time.RFC3339), UpdatedAt: now.Format(time.RFC3339),
+		PhotoKey: req.PhotoKey, PartOfSpeech: req.PartOfSpeech, MeaningVi: req.MeaningVi, Version: 1, CreatedAt: now.Format(time.RFC3339), UpdatedAt: now.Format(time.RFC3339),
 	}
 	if s.putNewCard(c, card) {
 		c.JSON(http.StatusCreated, s.toCard(card, s.titles(c)))

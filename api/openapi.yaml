@@ -1120,13 +1120,16 @@ paths:
           application/json:
             schema:
               type: object
-              required: [id, word, meaning]
+              required: [id, word]
               additionalProperties: false
+              description: Cần `meaning` (Tiếng Anh) hoặc `meaningVi` (Tiếng Việt), ít nhất một.
               properties:
                 id: { type: string, format: uuid }
                 word: { type: string, minLength: 1, maxLength: 100 }
                 phonetic: { type: string, maxLength: 100, nullable: true }
-                meaning: { type: string, minLength: 1, maxLength: 300 }
+                partOfSpeech: { $ref: '#/components/schemas/PartOfSpeech' }
+                meaning: { type: string, maxLength: 300, description: "Nghĩa Tiếng Anh" }
+                meaningVi: { type: string, maxLength: 300, nullable: true, description: "Nghĩa Tiếng Việt" }
                 example: { type: string, maxLength: 500, nullable: true }
                 exampleTranslation: { type: string, maxLength: 500, nullable: true }
                 photoKey: { type: string, nullable: true, description: "Từ POST /v1/vocab/photos, đã tải lên" }
@@ -1627,6 +1630,8 @@ components:
         exampleTranslation: { type: string, nullable: true }
         photoUrl: { type: string, format: uri, nullable: true, description: "Presigned GET 15 phút" }
         photoKey: { type: string, nullable: true, description: "Khoá ảnh (vocab/…); gửi lại nguyên khi sửa thẻ mà giữ ảnh" }
+        partOfSpeech: { $ref: '#/components/schemas/PartOfSpeech' }
+        meaningVi: { type: string, nullable: true, description: "Thẻ từ vựng: nghĩa Tiếng Việt (whatToDo là nghĩa Tiếng Anh)" }
         version: { type: integer, minimum: 1 }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
@@ -1648,14 +1653,21 @@ components:
       properties:
         version: { type: integer, minimum: 1 }
         front: { type: string, minLength: 1, maxLength: 300 }
-        whatToDo: { type: string, minLength: 1, maxLength: 1000 }
+        whatToDo: { type: string, maxLength: 1000, description: "Bắt buộc với thẻ thường; thẻ từ vựng là nghĩa Tiếng Anh, được trống nếu có meaningVi" }
         keywords: { type: string, maxLength: 300, nullable: true }
         pitfalls: { type: string, maxLength: 1000, nullable: true }
         noteId: { type: string, format: uuid, nullable: true, description: "Ghi chú gắn (cùng chủ đề), không bắt buộc; ở PUT gửi null để gỡ (R1-22.5)" }
+        partOfSpeech: { $ref: '#/components/schemas/PartOfSpeech' }
+        meaningVi: { type: string, maxLength: 300, nullable: true, description: "Chỉ thẻ từ vựng" }
         phonetic: { type: string, maxLength: 100, nullable: true, description: "Chỉ thẻ từ vựng" }
         example: { type: string, maxLength: 500, nullable: true, description: "Chỉ thẻ từ vựng" }
         exampleTranslation: { type: string, maxLength: 500, nullable: true, description: "Chỉ thẻ từ vựng" }
         photoKey: { type: string, nullable: true, description: "Chỉ thẻ từ vựng. Giữ ảnh: gửi lại photoKey hiện có; đổi ảnh: khoá mới đã tải lên; null: gỡ ảnh" }
+    PartOfSpeech:
+      type: string
+      nullable: true
+      enum: [noun, verb, adj, adv, pron, prep, conj, interj, phrase, null]
+      description: "Loại từ của thẻ từ vựng: danh, động, tính, trạng, đại, giới, liên, thán từ, cụm từ"
     CardPage:
       type: object
       required: [items, totalCount, shownCount, nextCursor]
