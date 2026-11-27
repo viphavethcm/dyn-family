@@ -166,7 +166,8 @@ func TestKNOW14_NotesNewestFirstWithPreviewDateAndCards(t *testing.T) {
 	java := h.topic(t, di, "Java")
 	old := h.note(t, di, java, "Cũ")
 	h.clock.t = h.clock.t.Add(time.Hour)
-	h.note(t, di, java, "Mới", block("heading", "List, Set, Map"), block("paragraph", "**HashMap** không giữ thứ tự."))
+	h.note(t, di, java, "Mới", block("heading", "List, Set, Map"),
+		block("table", "| a | b |\n| --- | --- |\n| 1 | 2 |"), block("paragraph", "**HashMap** không giữ thứ tự."))
 	h.card(t, di, old, "Q?")
 
 	body := h.must(t, h.do(t, di, "GET", "/v1/topics/"+java+"/notes", nil), 200)

@@ -1560,7 +1560,7 @@ components:
       additionalProperties: false
       properties:
         id: { type: string, format: uuid }
-        type: { type: string, enum: [paragraph, heading, bullet, numbered, quote, code, todo, trap, keypoints], description: "trap = khung màu đào, hiển thị là \"Note\" (R1; tên trường giữ nguyên); keypoints = dòng Keypoints của trình soạn kiểu Notion" }
+        type: { type: string, enum: [paragraph, heading, bullet, numbered, quote, code, todo, trap, keypoints, table], description: "trap = khung màu đào, hiển thị là \"Note\" (R1; tên trường giữ nguyên); keypoints = dòng Keypoints của trình soạn kiểu Notion; table = bảng Markdown (các dòng | a | b |, dòng 2 là | --- |), không vào preview" }
         text: { type: string, maxLength: 10000, description: "Chữ thuần; **đậm**, *nghiêng*, `code`" }
         level: { type: integer, minimum: 1, maximum: 3, description: "Chỉ dùng cho heading" }
         checked: { type: boolean, description: "Chỉ dùng cho todo" }

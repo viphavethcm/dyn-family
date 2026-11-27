@@ -41,6 +41,8 @@ var blockTypes = map[string]bool{
 	"quote": true, "code": true, "todo": true, "trap": true,
 	// "Keypoints" line of the Notion-style editor (UI 25/11).
 	"keypoints": true,
+	// A Markdown table (| a | b | rows), as pasted from GoodNotes (Di, 27/11).
+	"table": true,
 }
 
 // Block is one content block. Text may carry **bold** spans (artboard).
@@ -184,7 +186,7 @@ func preview(blocks []Block) string {
 	var b strings.Builder
 	for _, bl := range blocks {
 		t := strings.TrimSpace(strings.ReplaceAll(bl.Text, "**", ""))
-		if t == "" {
+		if t == "" || bl.Type == "table" { // pipes and dashes read badly
 			continue
 		}
 		if b.Len() > 0 {
