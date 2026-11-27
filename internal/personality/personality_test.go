@@ -270,8 +270,11 @@ func TestCARD11_15_CardsFromNotes(t *testing.T) {
 			t.Errorf("%v: %d", body, r.Status)
 		}
 	}
-	ok := h.do(t, di, "POST", "/v1/notes/"+n+"/cards", map[string]any{"id": uuid.NewString(), "front": "q", "whatToDo": "a", "keywords": "proxy", "pitfalls": "gọi nội bộ"})
-	h.must(t, ok, 201)
+	ok := h.do(t, di, "POST", "/v1/notes/"+n+"/cards", map[string]any{"id": uuid.NewString(), "front": "q", "whatToDo": "a", "keywords": "proxy", "pitfalls": "gọi nội bộ",
+		"explanation": "vì sao", "howItWorks": " ", "risks": "lỗi"})
+	if got := h.must(t, ok, 201); got["explanation"] != "vì sao" || got["howItWorks"] != nil || got["risks"] != "lỗi" {
+		t.Fatalf("long parts: %v", got)
+	}
 
 	// CARD-1.4: deleting the note keeps the card, which says the source is gone.
 	h.must(t, h.do(t, di, "DELETE", "/v1/notes/"+n, nil), 204)

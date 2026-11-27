@@ -41,14 +41,18 @@ const (
 
 // cardItem is what is stored.
 type cardItem struct {
-	ID             string  `dynamodbav:"id"`
-	TopicID        string  `dynamodbav:"topicId"`
-	NoteID         string  `dynamodbav:"noteId"`
-	SortKey        string  `dynamodbav:"sortKey"`
-	Front          string  `dynamodbav:"front"`
-	WhatToDo       string  `dynamodbav:"whatToDo"`
-	Keywords       *string `dynamodbav:"keywords"`
-	Pitfalls       *string `dynamodbav:"pitfalls"` // shown as "Note" (R1)
+	ID       string  `dynamodbav:"id"`
+	TopicID  string  `dynamodbav:"topicId"`
+	NoteID   string  `dynamodbav:"noteId"`
+	SortKey  string  `dynamodbav:"sortKey"`
+	Front    string  `dynamodbav:"front"`
+	WhatToDo string  `dynamodbav:"whatToDo"`
+	Keywords *string `dynamodbav:"keywords"`
+	Pitfalls *string `dynamodbav:"pitfalls"` // shown as "Note" (R1)
+	// Optional longer parts of a question card's back (Di, 27/11).
+	Explanation    *string `dynamodbav:"explanation,omitempty"`
+	HowItWorks     *string `dynamodbav:"howItWorks,omitempty"`
+	Risks          *string `dynamodbav:"risks,omitempty"`
 	Step           int     `dynamodbav:"step"`
 	IntervalDays   *int    `dynamodbav:"intervalDays"`
 	NextReviewDate *string `dynamodbav:"nextReviewDate"`
@@ -146,6 +150,9 @@ type Card struct {
 	WhatToDo    string  `json:"whatToDo"`
 	Keywords    *string `json:"keywords"`
 	Pitfalls    *string `json:"pitfalls"`
+	Explanation *string `json:"explanation"`
+	HowItWorks  *string `json:"howItWorks"`
+	Risks       *string `json:"risks"`
 	// State is new, due, done or learning; Status/Due are kept for older apps.
 	State           string  `json:"state"`
 	Status          string  `json:"status"`
@@ -211,6 +218,7 @@ func (s *Service) toCard(c cardItem, titles *noteTitles) Card {
 	}
 	out := Card{
 		ID: c.ID, TopicID: c.TopicID, Front: c.Front, WhatToDo: c.WhatToDo, Keywords: c.Keywords, Pitfalls: c.Pitfalls,
+		Explanation: c.Explanation, HowItWorks: c.HowItWorks, Risks: c.Risks,
 		State: state, Status: status, Due: state == stateDue, Step: c.Step, IntervalDays: c.IntervalDays,
 		NextReviewDate: c.NextReviewDate, LastReviewedAt: c.LastReviewedAt, FirstReviewedAt: c.FirstReviewedAt,
 		LastReviewID: c.LastReviewID, Kind: kindOf(c), Phonetic: c.Phonetic, Example: c.Example,
@@ -234,8 +242,15 @@ type cardInput struct {
 	WhatToDo string  `json:"whatToDo"`
 	Keywords *string `json:"keywords"`
 	Pitfalls *string `json:"pitfalls"`
-	NoteID   *string `json:"noteId"`
+	// Giải thích, Cách hoạt động, Rủi ro: optional (Di, 27/11).
+	Explanation *string `json:"explanation"`
+	HowItWorks  *string `json:"howItWorks"`
+	Risks       *string `json:"risks"`
+	NoteID      *string `json:"noteId"`
 }
+
+// maxLongPart caps Giải thích, Cách hoạt động and Rủi ro.
+const maxLongPart = 2000
 
 func optional(s *string) *string {
 	if s == nil {
@@ -248,23 +263,31 @@ func optional(s *string) *string {
 	return &t
 }
 
-// validate: front and "Làm gì" required, keywords and Note optional (R1-22.3).
+// validate: front and "Đáp án" (whatToDo, once "Làm gì") required; keywords,
+// Note, Giải thích, Cách hoạt động and Rủi ro optional (R1-22.3, Di 27/11).
 func (in *cardInput) validate() error {
 	in.Front, in.WhatToDo = strings.TrimSpace(in.Front), strings.TrimSpace(in.WhatToDo)
 	in.Keywords, in.Pitfalls, in.NoteID = optional(in.Keywords), optional(in.Pitfalls), optional(in.NoteID)
+	in.Explanation, in.HowItWorks, in.Risks = optional(in.Explanation), optional(in.HowItWorks), optional(in.Risks)
 	switch {
 	case in.Front == "":
 		return apierr.Validation("Mặt trước không được để trống.")
 	case in.WhatToDo == "":
-		return apierr.Validation("Phần \"Làm gì\" không được để trống.")
+		return apierr.Validation("Phần \"Đáp án\" không được để trống.")
 	case utf8.RuneCountInString(in.Front) > 300:
 		return apierr.Validation("Mặt trước tối đa 300 ký tự.")
 	case utf8.RuneCountInString(in.WhatToDo) > 1000:
-		return apierr.Validation("Phần \"Làm gì\" tối đa 1000 ký tự.")
+		return apierr.Validation("Phần \"Đáp án\" tối đa 1000 ký tự.")
 	case in.Keywords != nil && utf8.RuneCountInString(*in.Keywords) > 300:
 		return apierr.Validation("Từ khóa tối đa 300 ký tự.")
 	case in.Pitfalls != nil && utf8.RuneCountInString(*in.Pitfalls) > 1000:
 		return apierr.Validation("Phần \"Note\" tối đa 1000 ký tự.")
+	case in.Explanation != nil && utf8.RuneCountInString(*in.Explanation) > maxLongPart:
+		return apierr.Validation("Phần \"Giải thích\" tối đa 2000 ký tự.")
+	case in.HowItWorks != nil && utf8.RuneCountInString(*in.HowItWorks) > maxLongPart:
+		return apierr.Validation("Phần \"Cách hoạt động\" tối đa 2000 ký tự.")
+	case in.Risks != nil && utf8.RuneCountInString(*in.Risks) > maxLongPart:
+		return apierr.Validation("Phần \"Rủi ro\" tối đa 2000 ký tự.")
 	}
 	return nil
 }
@@ -322,6 +345,7 @@ func (s *Service) newCard(c *gin.Context, topicID string, req cardInput, id stri
 	card := cardItem{
 		ID: id, TopicID: topicID, NoteID: noteID, SortKey: newSortKey(now), Front: req.Front, WhatToDo: req.WhatToDo,
 		Keywords: req.Keywords, Pitfalls: req.Pitfalls, Version: 1,
+		Explanation: req.Explanation, HowItWorks: req.HowItWorks, Risks: req.Risks,
 		CreatedAt: now.Format(time.RFC3339), UpdatedAt: now.Format(time.RFC3339),
 	}
 	if s.putNewCard(c, card) {
@@ -473,6 +497,7 @@ func (s *Service) updateCard(c *gin.Context) {
 		next.PartOfSpeech, next.MeaningVi, next.SoundKey = word.PartOfSpeech, word.MeaningVi, word.SoundKey
 	} else {
 		next.Keywords, next.Pitfalls = req.Keywords, req.Pitfalls
+		next.Explanation, next.HowItWorks, next.Risks = req.Explanation, req.HowItWorks, req.Risks
 	}
 	next.NoteID, next.Version, next.UpdatedAt = noteID, cur.Version+1, s.now()
 	next.reindex(p)

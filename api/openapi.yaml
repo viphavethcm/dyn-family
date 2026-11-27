@@ -1638,9 +1638,12 @@ components:
         noteTitle: { type: string, nullable: true, description: "Để hiện \"Từ ghi chú: …\"; null khi không gắn hoặc ghi chú đã xoá" }
         noteDeleted: { type: boolean, description: "Gắn ghi chú nhưng ghi chú đã xoá: app hiện \"Ghi chú nguồn đã bị xoá\"" }
         front: { type: string, description: "Mặt trước, chỉ câu hỏi" }
-        whatToDo: { type: string, description: "Mặt sau, \"Làm gì\"" }
+        whatToDo: { type: string, description: "Mặt sau, hiển thị là \"Đáp án\" (từng là \"Làm gì\"; tên trường giữ nguyên)" }
         keywords: { type: string, nullable: true, description: "Mặt sau, \"Từ khóa\"" }
         pitfalls: { type: string, nullable: true, description: "Mặt sau, hiển thị là \"Note\" (R1; tên trường giữ nguyên)" }
+        explanation: { type: string, nullable: true, description: "Mặt sau, \"Giải thích\" (tuỳ chọn)" }
+        howItWorks: { type: string, nullable: true, description: "Mặt sau, \"Cách hoạt động\" (tuỳ chọn)" }
+        risks: { type: string, nullable: true, description: "Mặt sau, \"Rủi ro\" (tuỳ chọn)" }
         state: { type: string, enum: [new, due, done, learning], description: "new chưa ôn; due đến hạn; done đã thuộc (khoảng cách ≥ 7 ngày); learning còn lại" }
         status: { type: string, enum: [new, learning, learned], description: "learning = đã ôn, khoảng cách < 7 ngày" }
         due: { type: boolean, description: "Đã ôn ít nhất một lần và nextReviewDate ≤ hôm nay" }
@@ -1673,6 +1676,9 @@ components:
         whatToDo: { type: string, minLength: 1, maxLength: 1000 }
         keywords: { type: string, maxLength: 300, nullable: true }
         pitfalls: { type: string, maxLength: 1000, nullable: true }
+        explanation: { type: string, maxLength: 2000, nullable: true, description: "\"Giải thích\", tuỳ chọn" }
+        howItWorks: { type: string, maxLength: 2000, nullable: true, description: "\"Cách hoạt động\", tuỳ chọn" }
+        risks: { type: string, maxLength: 2000, nullable: true, description: "\"Rủi ro\", tuỳ chọn" }
         noteId: { type: string, format: uuid, nullable: true, description: "Ghi chú gắn (cùng chủ đề), không bắt buộc; ở PUT gửi null để gỡ (R1-22.5)" }
     UpdateCardRequest:
       type: object
@@ -1684,6 +1690,9 @@ components:
         whatToDo: { type: string, maxLength: 1000, description: "Bắt buộc với thẻ thường; thẻ từ vựng là nghĩa Tiếng Anh, được trống nếu có meaningVi" }
         keywords: { type: string, maxLength: 300, nullable: true }
         pitfalls: { type: string, maxLength: 1000, nullable: true }
+        explanation: { type: string, maxLength: 2000, nullable: true, description: "\"Giải thích\", tuỳ chọn" }
+        howItWorks: { type: string, maxLength: 2000, nullable: true, description: "\"Cách hoạt động\", tuỳ chọn" }
+        risks: { type: string, maxLength: 2000, nullable: true, description: "\"Rủi ro\", tuỳ chọn" }
         noteId: { type: string, format: uuid, nullable: true, description: "Ghi chú gắn (cùng chủ đề), không bắt buộc; ở PUT gửi null để gỡ (R1-22.5)" }
         partOfSpeech: { $ref: '#/components/schemas/PartOfSpeech' }
         meaningVi: { type: string, maxLength: 300, nullable: true, description: "Chỉ thẻ từ vựng" }
