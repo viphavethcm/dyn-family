@@ -58,11 +58,13 @@ type cardItem struct {
 	// LastReviewID: only the latest grade can be undone (REV-2.3).
 	LastReviewID *string `dynamodbav:"lastReviewId"`
 	// Vocabulary cards (BE-18): Front is the word, WhatToDo the meaning.
-	Kind               string  `dynamodbav:"kind,omitempty"`
-	Phonetic           *string `dynamodbav:"phonetic,omitempty"`
-	Example            *string `dynamodbav:"example,omitempty"`
-	ExampleTranslation *string `dynamodbav:"exampleTranslation,omitempty"`
-	PhotoKey           *string `dynamodbav:"photoKey,omitempty"`
+	Kind     string  `dynamodbav:"kind,omitempty"`
+	Phonetic *string `dynamodbav:"phonetic,omitempty"`
+	Example  *string `dynamodbav:"example,omitempty"`
+	// Grammar: a free note on how the word is used, shown in red on the
+	// back (Di, 27/11; replaced the example translation).
+	Grammar  *string `dynamodbav:"grammar,omitempty"`
+	PhotoKey *string `dynamodbav:"photoKey,omitempty"`
 	// PartOfSpeech is one of wordClasses; MeaningVi the Vietnamese meaning
 	// (WhatToDo holds the English one) (Di, 26/11).
 	PartOfSpeech *string `dynamodbav:"partOfSpeech,omitempty"`
@@ -145,20 +147,20 @@ type Card struct {
 	Keywords    *string `json:"keywords"`
 	Pitfalls    *string `json:"pitfalls"`
 	// State is new, due, done or learning; Status/Due are kept for older apps.
-	State              string  `json:"state"`
-	Status             string  `json:"status"`
-	Due                bool    `json:"due"`
-	Step               int     `json:"step"`
-	IntervalDays       *int    `json:"intervalDays"`
-	NextReviewDate     *string `json:"nextReviewDate"`
-	LastReviewedAt     *string `json:"lastReviewedAt"`
-	FirstReviewedAt    *string `json:"firstReviewedAt"`
-	LastReviewID       *string `json:"lastReviewId"`
-	Kind               string  `json:"kind"`
-	Phonetic           *string `json:"phonetic"`
-	Example            *string `json:"example"`
-	ExampleTranslation *string `json:"exampleTranslation"`
-	PhotoURL           *string `json:"photoUrl"`
+	State           string  `json:"state"`
+	Status          string  `json:"status"`
+	Due             bool    `json:"due"`
+	Step            int     `json:"step"`
+	IntervalDays    *int    `json:"intervalDays"`
+	NextReviewDate  *string `json:"nextReviewDate"`
+	LastReviewedAt  *string `json:"lastReviewedAt"`
+	FirstReviewedAt *string `json:"firstReviewedAt"`
+	LastReviewID    *string `json:"lastReviewId"`
+	Kind            string  `json:"kind"`
+	Phonetic        *string `json:"phonetic"`
+	Example         *string `json:"example"`
+	Grammar         *string `json:"grammar"`
+	PhotoURL        *string `json:"photoUrl"`
 	// PhotoKey is sent back unchanged by an edit that keeps the picture.
 	PhotoKey     *string `json:"photoKey"`
 	PartOfSpeech *string `json:"partOfSpeech"`
@@ -212,7 +214,7 @@ func (s *Service) toCard(c cardItem, titles *noteTitles) Card {
 		State: state, Status: status, Due: state == stateDue, Step: c.Step, IntervalDays: c.IntervalDays,
 		NextReviewDate: c.NextReviewDate, LastReviewedAt: c.LastReviewedAt, FirstReviewedAt: c.FirstReviewedAt,
 		LastReviewID: c.LastReviewID, Kind: kindOf(c), Phonetic: c.Phonetic, Example: c.Example,
-		ExampleTranslation: c.ExampleTranslation, PhotoURL: s.signedURL(c.PhotoKey), PhotoKey: c.PhotoKey,
+		Grammar: c.Grammar, PhotoURL: s.signedURL(c.PhotoKey), PhotoKey: c.PhotoKey,
 		PartOfSpeech: c.PartOfSpeech, MeaningVi: c.MeaningVi,
 		SoundURL: s.signedURL(c.SoundKey), SoundKey: c.SoundKey,
 		Version: c.Version, CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt,
@@ -402,13 +404,13 @@ func (s *Service) updateCard(c *gin.Context) {
 		cardInput
 		// Vocabulary cards only (front = word, whatToDo = meaning). PUT
 		// replaces them: null photoKey removes the picture.
-		Phonetic           *string `json:"phonetic"`
-		Example            *string `json:"example"`
-		ExampleTranslation *string `json:"exampleTranslation"`
-		PhotoKey           *string `json:"photoKey"`
-		PartOfSpeech       *string `json:"partOfSpeech"`
-		MeaningVi          *string `json:"meaningVi"`
-		SoundKey           *string `json:"soundKey"`
+		Phonetic     *string `json:"phonetic"`
+		Example      *string `json:"example"`
+		Grammar      *string `json:"grammar"`
+		PhotoKey     *string `json:"photoKey"`
+		PartOfSpeech *string `json:"partOfSpeech"`
+		MeaningVi    *string `json:"meaningVi"`
+		SoundKey     *string `json:"soundKey"`
 	}
 	if err := web.DecodeJSON(c, &req); err != nil {
 		web.Fail(c, err)
@@ -423,7 +425,7 @@ func (s *Service) updateCard(c *gin.Context) {
 	if vocab {
 		word = vocabInput{
 			ID: cur.ID, Word: req.Front, Meaning: req.WhatToDo, Phonetic: req.Phonetic, Example: req.Example,
-			ExampleTranslation: req.ExampleTranslation, PhotoKey: req.PhotoKey,
+			Grammar: req.Grammar, PhotoKey: req.PhotoKey,
 			PartOfSpeech: req.PartOfSpeech, MeaningVi: req.MeaningVi, SoundKey: req.SoundKey,
 		}
 		if err := word.validate(); err != nil {
@@ -466,8 +468,8 @@ func (s *Service) updateCard(c *gin.Context) {
 	next := cur
 	next.Front, next.WhatToDo = req.Front, req.WhatToDo
 	if vocab {
-		next.Phonetic, next.Example, next.ExampleTranslation, next.PhotoKey =
-			word.Phonetic, word.Example, word.ExampleTranslation, word.PhotoKey
+		next.Phonetic, next.Example, next.Grammar, next.PhotoKey =
+			word.Phonetic, word.Example, word.Grammar, word.PhotoKey
 		next.PartOfSpeech, next.MeaningVi, next.SoundKey = word.PartOfSpeech, word.MeaningVi, word.SoundKey
 	} else {
 		next.Keywords, next.Pitfalls = req.Keywords, req.Pitfalls

@@ -17,7 +17,7 @@ func TestCARD31_VocabularyCard(t *testing.T) {
 
 	body := map[string]any{
 		"id": uuid.NewString(), "word": " resilient ", "phonetic": "/rɪˈzɪliənt/", "meaning": "kiên cường",
-		"example": "She is resilient.", "exampleTranslation": "Cô ấy rất kiên cường.", "photoKey": key,
+		"example": "She is resilient.", "grammar": "resilient + to (do sth)", "photoKey": key,
 	}
 	h.must(t, h.do(t, di, "POST", "/v1/topics/"+topic+"/vocab", body), 400) // not uploaded yet
 	h.media.MarkUploaded(key)
@@ -34,10 +34,10 @@ func TestCARD31_VocabularyCard(t *testing.T) {
 	id := card["id"].(string)
 	edit := map[string]any{
 		"version": card["version"], "front": "resilient", "whatToDo": "bền bỉ", "phonetic": "/rɪˈzɪliənt/",
-		"example": "She is resilient.", "exampleTranslation": "Cô ấy bền bỉ.", "photoKey": card["photoKey"],
+		"example": "She is resilient.", "grammar": "be resilient to sth", "photoKey": card["photoKey"],
 	}
 	edited := h.must(t, h.do(t, di, "PUT", "/v1/cards/"+id, edit), 200)
-	if edited["whatToDo"] != "bền bỉ" || edited["exampleTranslation"] != "Cô ấy bền bỉ." || edited["photoUrl"] == nil {
+	if edited["whatToDo"] != "bền bỉ" || edited["grammar"] != "be resilient to sth" || edited["photoUrl"] == nil {
 		t.Fatalf("edited: %v", edited)
 	}
 	edit["version"], edit["photoKey"] = edited["version"], "vocab/not-uploaded.jpg"

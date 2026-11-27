@@ -659,7 +659,7 @@ paths:
       description: >-
         Không đổi lịch ôn. Lệch `version` trả `409 VERSION_CONFLICT` kèm `current`.
         Thẻ từ vựng: `front` là từ, `whatToDo` là nghĩa, cùng `phonetic`, `example`,
-        `exampleTranslation`, `photoKey` (thay toàn bộ); `keywords`, `pitfalls` bị bỏ qua.
+        `grammar`, `photoKey` (thay toàn bộ); `keywords`, `pitfalls` bị bỏ qua.
       x-ticket: BE-06
       x-uac: [CARD-1.2]
       parameters:
@@ -1156,7 +1156,7 @@ paths:
                 meaning: { type: string, maxLength: 300, description: "Nghĩa Tiếng Anh" }
                 meaningVi: { type: string, maxLength: 300, nullable: true, description: "Nghĩa Tiếng Việt" }
                 example: { type: string, maxLength: 500, nullable: true }
-                exampleTranslation: { type: string, maxLength: 500, nullable: true }
+                grammar: { type: string, maxLength: 1000, nullable: true, description: "Ghi chú ngữ pháp của từ (tuỳ chọn)" }
                 photoKey: { type: string, nullable: true, description: "Từ POST /v1/vocab/photos, đã tải lên" }
                 soundKey: { type: string, nullable: true, description: "Từ POST /v1/vocab/sounds, đã tải lên" }
                 noteId: { type: string, format: uuid, nullable: true, description: "Ghi chú cùng chủ đề mà từ này được tạo từ đó (không bắt buộc)" }
@@ -1653,7 +1653,7 @@ components:
         kind: { type: string, enum: [note, vocab], description: "vocab = thẻ từ vựng (BE-18)" }
         phonetic: { type: string, nullable: true }
         example: { type: string, nullable: true, description: "Từ được tô đậm khi ôn" }
-        exampleTranslation: { type: string, nullable: true }
+        grammar: { type: string, nullable: true, description: "Ghi chú ngữ pháp (thẻ từ vựng)" }
         photoUrl: { type: string, format: uri, nullable: true, description: "Presigned GET 15 phút" }
         photoKey: { type: string, nullable: true, description: "Khoá ảnh (vocab/…); gửi lại nguyên khi sửa thẻ mà giữ ảnh" }
         partOfSpeech: { $ref: '#/components/schemas/PartOfSpeech' }
@@ -1690,7 +1690,7 @@ components:
         soundKey: { type: string, nullable: true, description: "Chỉ thẻ từ vựng. Giữ: gửi lại soundKey hiện có; đổi: khoá mới đã tải lên; null: gỡ" }
         phonetic: { type: string, maxLength: 100, nullable: true, description: "Chỉ thẻ từ vựng" }
         example: { type: string, maxLength: 500, nullable: true, description: "Chỉ thẻ từ vựng" }
-        exampleTranslation: { type: string, maxLength: 500, nullable: true, description: "Chỉ thẻ từ vựng" }
+        grammar: { type: string, maxLength: 1000, nullable: true, description: "Ghi chú ngữ pháp, chỉ thẻ từ vựng" }
         photoKey: { type: string, nullable: true, description: "Chỉ thẻ từ vựng. Giữ ảnh: gửi lại photoKey hiện có; đổi ảnh: khoá mới đã tải lên; null: gỡ ảnh" }
     PartOfSpeech:
       type: string

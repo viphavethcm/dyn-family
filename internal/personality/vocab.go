@@ -92,13 +92,13 @@ func (s *Service) newVocabSound(c *gin.Context) {
 var wordClasses = []string{"noun", "verb", "adj", "adv", "pron", "prep", "conj", "interj", "phrase"}
 
 type vocabInput struct {
-	ID                 string  `json:"id"`
-	Word               string  `json:"word"`
-	Phonetic           *string `json:"phonetic"`
-	Meaning            string  `json:"meaning"`
-	Example            *string `json:"example"`
-	ExampleTranslation *string `json:"exampleTranslation"`
-	PhotoKey           *string `json:"photoKey"`
+	ID       string  `json:"id"`
+	Word     string  `json:"word"`
+	Phonetic *string `json:"phonetic"`
+	Meaning  string  `json:"meaning"`
+	Example  *string `json:"example"`
+	Grammar  *string `json:"grammar"`
+	PhotoKey *string `json:"photoKey"`
 	// PartOfSpeech: one of wordClasses (optional). Meaning is the English
 	// meaning, MeaningVi the Vietnamese one; at least one is needed.
 	PartOfSpeech *string `json:"partOfSpeech"`
@@ -111,7 +111,7 @@ type vocabInput struct {
 
 func (in *vocabInput) validate() error {
 	in.Word, in.Meaning = strings.TrimSpace(in.Word), strings.TrimSpace(in.Meaning)
-	in.Phonetic, in.Example, in.ExampleTranslation = optional(in.Phonetic), optional(in.Example), optional(in.ExampleTranslation)
+	in.Phonetic, in.Example, in.Grammar = optional(in.Phonetic), optional(in.Example), optional(in.Grammar)
 	in.PhotoKey, in.NoteID = optional(in.PhotoKey), optional(in.NoteID)
 	in.PartOfSpeech, in.MeaningVi = optional(in.PartOfSpeech), optional(in.MeaningVi)
 	in.SoundKey = optional(in.SoundKey)
@@ -134,8 +134,8 @@ func (in *vocabInput) validate() error {
 		return apierr.Validation("Phiên âm tối đa 100 ký tự.")
 	case in.Example != nil && utf8.RuneCountInString(*in.Example) > 500:
 		return apierr.Validation("Câu ví dụ tối đa 500 ký tự.")
-	case in.ExampleTranslation != nil && utf8.RuneCountInString(*in.ExampleTranslation) > 500:
-		return apierr.Validation("Câu dịch tối đa 500 ký tự.")
+	case in.Grammar != nil && utf8.RuneCountInString(*in.Grammar) > 1000:
+		return apierr.Validation("Ngữ pháp tối đa 1000 ký tự.")
 	case in.PhotoKey != nil && (!strings.HasPrefix(*in.PhotoKey, media.VocabPrefix) || strings.Contains(*in.PhotoKey, "..")):
 		return apierr.Validation("Ảnh không hợp lệ.")
 	case in.SoundKey != nil && (!strings.HasPrefix(*in.SoundKey, media.SoundPrefix) ||
@@ -180,7 +180,7 @@ func (s *Service) createVocab(c *gin.Context) {
 	now := s.Clock.Now()
 	card := cardItem{
 		ID: req.ID, TopicID: topic.ID, NoteID: noteID, SortKey: newSortKey(now), Front: req.Word, WhatToDo: req.Meaning,
-		Kind: kindVocab, Phonetic: req.Phonetic, Example: req.Example, ExampleTranslation: req.ExampleTranslation,
+		Kind: kindVocab, Phonetic: req.Phonetic, Example: req.Example, Grammar: req.Grammar,
 		PhotoKey: req.PhotoKey, PartOfSpeech: req.PartOfSpeech, MeaningVi: req.MeaningVi, SoundKey: req.SoundKey, Version: 1, CreatedAt: now.Format(time.RFC3339), UpdatedAt: now.Format(time.RFC3339),
 	}
 	if s.putNewCard(c, card) {
